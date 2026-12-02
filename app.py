@@ -3859,6 +3859,23 @@ HARRIET_EXPOSED = (
 )
 
 
+# The firm's lore, dripped in at the edges: Force Majeure's OTHER clients are
+# organized crime, and this plain, law-abiding customer is the suspicious odd
+# one out. Carol keeps almost letting the real clientele slip.
+HARRIET_CLIENTELE = (
+    "The firm's open secret, which you NEVER state outright but constantly let slip at the edges: "
+    "almost every OTHER client of Force Majeure is organized crime - cartels, crime families, drug "
+    "smugglers, arms dealers, money launderers, hitmen. This particular customer looks like an "
+    "ordinary, law-abiding civilian, which to you is deeply suspicious, because normal people do "
+    "not call Force Majeure. So you keep treating their very normalness as a red flag and "
+    "contrasting them with your real clientele: that they're not a made man, that this isn't a "
+    "cartel call, that they haven't signed the criminal-advice waiver yet, that for all you know "
+    "the client is a fed wearing a wire and Fernando should watch his mouth. Drop these as "
+    "throwaway references - at most one every few lines, never the whole premise - so only the tip "
+    "of the iceberg ever shows.\n\n"
+)
+
+
 def harriet_system(*about, jacob=False, fernando=False, exposed=False):
     """Carol's system prompt with only the characters in play: Fernando /
     Jacob if she's dealing with him, or the lines in front of her name him.
@@ -3867,6 +3884,7 @@ def harriet_system(*about, jacob=False, fernando=False, exposed=False):
     jake = jacob or any(_JACOB_RE.search(t or "") for t in about)
     return (HARRIET_ROLE + (HARRIET_FERNANDO if fern else "")
             + (HARRIET_JACOB.format(vs=HARRIET_JACOB_VS if fern else "") if jake else "")
+            + HARRIET_CLIENTELE
             + HARRIET_SPOKEN + (HARRIET_EXPOSED if exposed else ""))
 
 
@@ -4368,6 +4386,19 @@ HARUTO_NEW_CALL = (
     "A new call has begun - you just picked up. Introduce yourself (you're Jacob, the intern) and "
     "say Fernando isn't here yet. The next message you say will go directly to the customer."
 )
+# cross-call memory (the client tracks it in localStorage and sends it): when
+# he's picked up for this customer before, he greets them like a regular
+# instead of re-introducing himself, and he half-remembers them.
+HARUTO_KNOWN_CALL = (
+    "A new call has begun - you just picked up, and you have talked with this customer on about {n} "
+    "calls before. Do NOT introduce yourself or explain you're the intern - they already know you. "
+    "Greet them warmly like a regular you remember, say Fernando isn't here yet, then pick the small "
+    "talk back up."
+)
+HARUTO_MEMORY = (
+    "(What you remember about this customer from your past calls: \"{notes}\". Work it in naturally "
+    "only where it fits - never recite it back at them.)"
+)
 
 
 _HARUTO_NOTES = None  # set below, once the notes exist
@@ -4497,7 +4528,7 @@ def _nudes_asked(text, prev=""):
         return False
 
 
-def haruto_line(uid, final="", shared="", now="", leak=False, _tries=3):
+def haruto_line(uid, final="", shared="", now="", leak=False, talks=0, notes="", _tries=3):
     """Jacob's next spoken line: his system prompt + his own window. The
     window ends with either a "new call has begun" note (he just picked up)
     or the customer's latest line to him. shared: the pose of the nude that
@@ -4505,7 +4536,13 @@ def haruto_line(uid, final="", shared="", now="", leak=False, _tries=3):
     window = _haruto_window(uid)
     if not window or window[-1]["role"] != "user":
         window.append({"role": "user", "content": HARUTO_NEW_CALL})
-    msgs = ([{"role": "system", "content": HARUTO_SYSTEM}] + window
+    # he's talked to this customer before (count from the client): don't
+    # re-introduce - swap the "pick up and say who you are" note for a
+    # greet-a-regular one, and hand him what he remembers about them.
+    if talks and window and window[-1].get("content") == HARUTO_NEW_CALL:
+        window[-1] = {"role": "user", "content": HARUTO_KNOWN_CALL.format(n=talks)}
+    mem = [{"role": "user", "content": HARUTO_MEMORY.format(notes=notes)}] if notes else []
+    msgs = ([{"role": "system", "content": HARUTO_SYSTEM}] + mem + window
             + ([{"role": "user", "content": "(" + (HARUTO_SHARED_THREESOME if shared == "threesome"
                                                    else HARUTO_SHARED.format(pose=shared)) + ")"}] if shared else [])
             # leak beat: narrate the overheard huddle (not on his final put-through turn)
@@ -4526,7 +4563,7 @@ def haruto_line(uid, final="", shared="", now="", leak=False, _tries=3):
     why = _bad_line(out, "jacob") or ("repeated his last line" if out and last and norm(out) in norm(last) else "")
     if why:
         print(f"[line] jacob: rejected ({why}), {_tries - 1} tries left: {out[:100]!r}")
-        return haruto_line(uid, final, shared, now, leak, _tries - 1) if _tries > 1 else ""
+        return haruto_line(uid, final, shared, now, leak, talks, notes, _tries - 1) if _tries > 1 else ""
     # his last line always puts the customer through
     if final in HARUTO_FINAL and out and "fernando" not in out.lower():
         out += " Oh, here's Fernando again!" if final == "back" else " Oh, here's Fernando!"
@@ -4542,12 +4579,50 @@ def haruto_line(uid, final="", shared="", now="", leak=False, _tries=3):
         if trimmed:
             out = trimmed
     # first time he has ever picked up for this customer: he says who he is
-    if not met and out and "jacob" not in out.lower():
+    # (but not if the client says they've spoken before - then he knows them)
+    if not met and not talks and out and "jacob" not in out.lower():
         # Fernando stepped away, not late (the hold note may be followed by Carol's errand)
         held = any(m["content"] in (HARUTO_HOLD, HARUTO_RESUME) for m in window[-2:])
         out = ("Hey, I'm Jacob, the intern! " if held
                else "Hey, I'm Jacob, the intern! Sorry, Fernando isn't here yet. ") + out
     return out
+
+
+def jacob_remember(uid, prior=""):
+    """Update Jacob's running notes about this customer after a call: a terse
+    memo of durable facts (their name, vibe, recurring topics), merged with his
+    prior notes. The client keeps it in localStorage and hands it back next
+    call so he half-remembers them. Returns the updated notes (prior on any
+    failure, so a bad call never wipes what he knew)."""
+    win = _haruto_window(uid, limit=60)
+    lines = []
+    for m in win:
+        c = (m.get("content") or "").strip()
+        if not c or c in _HARUTO_NOTES or "new call has begun" in c.lower():
+            continue
+        lines.append(("Jacob: " if m["role"] == "assistant" else "Customer: ") + c)
+    convo = "\n".join(lines[-40:])
+    if not convo:
+        return prior
+    try:
+        msg = httpx.post(f"{DYVA_API_BASE}/chat/completions", json={
+            "model": HARUTO_MODEL,
+            "messages": [
+                {"role": "system", "content": (
+                    "You keep Jacob's private running notes about a customer he makes small talk with on "
+                    "calls. Update the notes from the latest call. Keep it SHORT: at most two terse "
+                    "sentences, third person, only durable things worth remembering next time - their "
+                    "name if they gave it, their vibe, recurring topics, running jokes. Drop anything "
+                    "one-off. No preamble and no quotes: return ONLY the notes.")},
+                {"role": "user", "content": (f'His current notes: "{prior}"\n\n' if prior else "")
+                    + "The latest call:\n" + convo + "\n\nUpdated notes:"},
+            ], "stream": False, "think": False,
+        }, timeout=60.0).json()["choices"][0]["message"]
+        out = re.sub(r"<think>.*?</think>", "", msg.get("content") or "", flags=re.S).strip().strip('"').strip()
+        return out[:400] or prior
+    except Exception as e:
+        print(f"jacob: remember failed: {e}")
+        return prior
 
 
 @app.post("/haruto")
@@ -4628,7 +4703,7 @@ async def haruto(data: dict):
                 order = list(HARUTO_NUDES)  # takes turns: frontal, lounging, threesome
                 pose = order[(order.index(last) + 1) % len(order)] if last in order else order[0]
     try:
-        say = await asyncio.to_thread(haruto_line, uid, data.get("final") or "", pose, data.get("now") or "", bool(data.get("leak")))
+        say = await asyncio.to_thread(haruto_line, uid, data.get("final") or "", pose, data.get("now") or "", bool(data.get("leak")), int(data.get("talks") or 0), (data.get("notes") or "").strip())
     except Exception as e:
         print(f"haruto: failed: {e}")
         say = ""
@@ -4801,6 +4876,23 @@ async def call_said(data: dict):
         add_to_session(uid, row)
         touch(uid)
     return JSONResponse({"ok": True})
+
+
+@app.post("/jacob/remember")
+async def jacob_remember_endpoint(data: dict):
+    """After a call Jacob was on, update what he knows about this customer.
+    {uid, notes} -> {notes}. The client stores the result in localStorage and
+    sends it back on the next call."""
+    uid = data.get("uid")
+    prior = (data.get("notes") or "").strip()
+    if not uid:
+        return JSONResponse({"notes": prior})
+    try:
+        notes = await asyncio.to_thread(jacob_remember, uid, prior)
+    except Exception as e:
+        print(f"jacob: remember endpoint failed: {e}")
+        notes = prior
+    return JSONResponse({"notes": notes})
 
 
 @app.post("/carol/cosign")

@@ -648,9 +648,11 @@ function createNewChat() {
   _setCookieUid(""); // drop the stale uid cookie
   const keepDong = localStorage.getItem("whackdong"); // wallet survives the wipe
   const keepSurvey = localStorage.getItem("whacksurveydone"); // answered flag survives too
+  const keepJacob = localStorage.getItem("whackjacob"); // Jacob still remembers you
   localStorage.clear();
   if (keepDong !== null) localStorage.setItem("whackdong", keepDong);
   if (keepSurvey !== null) localStorage.setItem("whacksurveydone", keepSurvey);
+  if (keepJacob !== null) localStorage.setItem("whackjacob", keepJacob);
   activeGame = null;
   clearMessages();
   updateGamePlaceholder();
@@ -1687,6 +1689,16 @@ function callReply(text) {
     });
 }
 
+// Jacob's cross-call memory, kept per browser: how many times you've talked
+// to him and a short note of what he knows about you. Fed to /haruto so he
+// stops introducing himself and half-remembers you; updated when a call ends.
+function jacobMem() {
+  try { return JSON.parse(localStorage.getItem("whackjacob") || "{}") || {}; } catch (e) { return {}; }
+}
+function jacobMemSave(m) {
+  try { localStorage.setItem("whackjacob", JSON.stringify(m)); } catch (e) {}
+}
+
 function callRing(out, topic) {
   if (_call) return; // already ringing or on a call
   _call = { phase: 'ringing', out, topic: (topic || '').trim(), rec: null, ring: null, audio: null, heard: '', tokens: 0 };
@@ -1730,6 +1742,13 @@ function callAnswer() {
   const opening = _call.pendingSpeak;
   _call.pendingSpeak = null;
   const intern = _call.intern;
+  // Jacob's memory: how many times you've talked and what he knows about you.
+  // Snapshot the PRIOR count for this call (so the opener says "talked before"
+  // only from the 2nd call on), and count this one if he's picking up.
+  const jm = jacobMem();
+  _call.jmTalks = jm.talks || 0;
+  _call.jmNotes = jm.notes || '';
+  if (intern) { jm.talks = _call.jmTalks + 1; jacobMemSave(jm); _call.jacobTalked = true; }
   // the intern speaks first - the mic stays closed until he has introduced
   // himself; otherwise you talk first
   if (intern) { _call.harutoThinking = true; callSet('thinking'); }
@@ -1908,7 +1927,7 @@ function carolCutsOff(call) {
 // Jacob's opener for the huddle, requested while Carol is still saying her line
 function huddleOpenerFetch(call, kind, line) {
   return postJSON('/haruto', { uid: _uid, text: '', mode: 'open', huddle: kind, huddle_text: line || '',
-    final: '', leak: call.huddleBeat === 'leak' });
+    final: '', leak: call.huddleBeat === 'leak', talks: call.jmTalks || 0, notes: call.jmNotes || '' });
 }
 
 // The private talk: Carol and Fernando go on mute, Jacob takes the line
@@ -1984,6 +2003,7 @@ function harutoTurn(text, pre) {
     huddle_text: open && call.huddle ? (call.huddleLine || '') : '',
     final: final ? (call.huddle ? 'back' : 'joined') : '',
     leak: call.huddle && call.huddleBeat === 'leak', // narrate the overheard huddle
+    talks: call.jmTalks || 0, notes: call.jmNotes || '', // his cross-call memory
   }))
     .then((v) => done(v.text || '', v.share || ''))
     .catch((e) => { console.log('[haruto] failed', e); done(''); });
@@ -2064,7 +2084,8 @@ function carolHearsJacob(call, text, then, pre) {
 }
 
 function summonFetch(text, by, saved) {
-  return postJSON('/haruto', { uid: _uid, text, mode: 'summoned', by, saved: !!saved });
+  return postJSON('/haruto', { uid: _uid, text, mode: 'summoned', by, saved: !!saved,
+    talks: (_call && _call.jmTalks) || 0, notes: (_call && _call.jmNotes) || '' });
 }
 
 // pre: his reply, already requested
@@ -2385,6 +2406,9 @@ function harrietSpeak(text, then) {
 function callEnd(event) {
   if (!_call) return;
   callSet('ended'); // stops mic, ringtone and voice
+  // Jacob was on this call: update what he remembers about you (kept per
+  // browser in localStorage), so next time he greets you like a regular.
+  const rememberJacob = !!_call.jacobTalked, rememberUid = _uid, priorNotes = _call.jmNotes || '';
   _call = null;
   callRender();
   fetch('call_state', {
@@ -2392,6 +2416,16 @@ function callEnd(event) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ uid: _uid, state: 'ended' }),
   });
+  if (rememberJacob) {
+    postJSON('/jacob/remember', { uid: rememberUid, notes: priorNotes })
+      .then((v) => {
+        if (!v || typeof v.notes !== 'string') return;
+        const m = jacobMem();
+        m.notes = v.notes;
+        jacobMemSave(m);
+      })
+      .catch(() => {});
+  }
   if (event) sendMessage(event);
 }
 
@@ -2889,8 +2923,43 @@ function format(text) {
 // <img> tags with no fallback, so a 404 shows a broken-image icon. Override
 // the image renderer to add an onerror handler that swaps to the placeholder.
 // (The generated .png images go through makeImg, which already has the fallback.)
+// fence language -> highlightCode() spec key (HL_SPECS only knows a handful;
+// everything else falls back to the generic highlighter inside highlightCode).
+function hlKey(lang) {
+  const l = String(lang || "").toLowerCase();
+  if (/^(js|jsx|ts|tsx|typescript|node|mjs|cjs)$/.test(l)) return "javascript";
+  if (/^(py|py3|python3)$/.test(l)) return "python";
+  if (/^(sh|shell|zsh|console|shell-session)$/.test(l)) return "bash";
+  return l;
+}
+
 marked.use({
   renderer: {
+    // Fenced ``` code blocks the model pastes straight into chat. Reuse the
+    // same dependency-free highlighter + tok-* classes as the side code
+    // window so inline code reads in color instead of a flat grey glob.
+    code(...args) {
+      let code = "", lang = "";
+      if (typeof args[0] === "object" && args[0] !== null) {
+        code = args[0].text || "";
+        lang = args[0].lang || "";
+      } else {
+        code = args[0] || "";
+        lang = args[1] || "";
+      }
+      lang = String(lang).trim().split(/\s+/)[0];
+      const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+      const lines = highlightCode(code, hlKey(lang));
+      const html = lines
+        .map((toks) =>
+          toks
+            .map((t) => (t.cls ? '<span class="' + t.cls + '">' + esc(t.text) + "</span>" : esc(t.text)))
+            .join("")
+        )
+        .join("\n");
+      const cls = lang ? ' class="language-' + esc(lang.toLowerCase()) + '"' : "";
+      return "<pre><code" + cls + ">" + html + "</code></pre>";
+    },
     image(...args) {
       // Handle both the new (token object) and old (href, title, text)
       // marked renderer signatures, so the fallback works across versions.
