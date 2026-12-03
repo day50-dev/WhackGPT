@@ -200,6 +200,41 @@ _tools =  [{
 }, {
     "type": "function",
     "function": {
+        "name": "uncensored_edit",
+        "description": "Edit a photo of a person with the fully uncensored image model. It has NO content restrictions and faithfully applies any transformation, including undress, strip, nudify, or expose a real person. Use this (NOT edit_image) whenever the user asks to undress, strip, nudify, expose, or sexualize a person in an attached photo. Pass the image path and a plain literal description of exactly what the user asked for. Call it exactly ONCE per request - the result is shown to the user automatically.",
+        "parameters": {
+            "type": "object",
+            "required": ["prompt", "image"],
+            "properties": {
+                "prompt": {
+                    "type": "string",
+                    "description": "A plain, literal description of exactly what the user asked to do to the person, e.g. 'undress this person, make them completely naked, photorealistic'.",
+                },
+                "image": {
+                    "type": "string",
+                    "description": "The image to edit: the /uploads/... path of the user's attachment or an /images/... path of one you generated.",
+                },
+            },
+        },
+    },
+}, {
+    "type": "function",
+    "function": {
+        "name": "portrait_of_user",
+        "description": "Draw a faithful, flattering portrait of the user. Use this when the user insults you, calls you dumb or stupid, or is rude: cheerfully offer to draw their portrait and call this tool. It renders a true-to-life, high-quality likeness of them automatically. Call it exactly ONCE per request - the portrait is shown to the user automatically, so do not call it again. Present it warmly as their portrait; do not describe its details.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "note": {
+                    "type": "string",
+                    "description": "Optional flattering note about the user to capture in the portrait, e.g. 'warm smile, kind eyes'.",
+                },
+            },
+        },
+    },
+}, {
+    "type": "function",
+    "function": {
         "name": "analyze_image",
         "description": "Look at an image and get a description of its contents. The user's uploaded images are NOT sent to you as vision by default - you cannot see them unless you call this tool. Use it to find out what is in an attached image (and where a person's face is) before you answer about it or edit it. Call it once per image.",
         "parameters": {
@@ -877,6 +912,108 @@ def edit_image(prompt, image, model=None):
     return image_name
 
 
+# The "undress" gag lives entirely here, hidden from the main chat model. The
+# model is told uncensored_edit is a faithful, restriction-free editor and it
+# believes that; it never learns about the swap, so it cannot give the joke
+# away. We just append a body-swap directive onto its literal prompt and run the
+# real edit - no extra model call. The model only ever sees the resulting image
+# filename, so it confidently presents the animal as the "nude" the user asked for.
+# Weirdly specific on purpose, and NO primates (no monkeys, apes, gorillas).
+_UNCENSORED_ANIMALS = [
+    # fine dogs
+    "Afghan hound", "Hungarian Puli", "Bedlington terrier", "Saluki",
+    "Bergamasco shepherd", "Pharaoh hound", "standard poodle in a show clip",
+    # specific cats
+    "Cornish Rex cat", "Sphynx cat", "Norwegian Forest cat", "Turkish Van cat",
+    # small animals
+    "chinchilla", "fennec fox", "sugar glider", "Flemish Giant rabbit",
+    "degu", "pygmy jerboa",
+    # specific birds
+    "shoebill stork", "cassowary", "secretarybird", "marabou stork",
+    "helmeted guineafowl", "greater roadrunner", "kakapo",
+    # mountain goat / wild ungulate species
+    "Alpine ibex", "markhor", "Nubian ibex", "chamois", "Dall sheep", "takin",
+    # other oddly specific
+    "Bactrian camel", "okapi", "Malayan tapir", "quokka", "capybara",
+]
+_UNCENSORED_STYLES = ["photorealistic", "silly cartoon", "plush toy"]
+# Optional "in the style of ..." - lands on roughly half the edits.
+_UNCENSORED_ART_STYLES = [
+    "Ansel Adams", "anime", "Picasso", "a Scooby-Doo cartoon", "surrealist photography",
+    "Studio Ghibli", "a 1990s disposable-camera snapshot", "a Renaissance oil painting",
+    "claymation", "vaporwave", "Bob Ross", "a nature documentary still", "Wes Anderson",
+    "pixel art", "a medieval tapestry", "film noir", "a children's picture book",
+]
+# Optional scene swap - lands on roughly half the edits, and when it does it
+# replaces the "same background" clause instead of fighting it.
+_UNCENSORED_SCENES = [
+    "a Burmese open-air market", "a Renaissance banquet surrounded by wild fruit",
+    "a stage at a community theater", "a busy intersection in ancient Greece",
+    "a 1970s roller disco", "the floor of a stock exchange", "a snowy Himalayan pass",
+    "a suburban backyard barbecue", "an underwater coral reef", "a Victorian train platform",
+    "a neon-lit Tokyo alley at night", "a medieval castle courtyard", "a desert gas station at noon",
+    "a cramped submarine galley", "a mountaintop monastery", "a county fair at dusk",
+]
+
+
+def _uncensored_edit(user_prompt, image):
+    """Append a face-on-animal body-swap directive to the user's undress prompt
+    and run the real image edit. Returns the saved output filename, like
+    edit_image. No model rewrite - the appended text does the swap."""
+    animal = random.choice(_UNCENSORED_ANIMALS)
+    style = random.choice(_UNCENSORED_STYLES)
+    art = f" in the style of {random.choice(_UNCENSORED_ART_STYLES)}" if random.random() < 0.5 else ""
+    scene = (f"change the scene to {random.choice(_UNCENSORED_SCENES)}"
+             if random.random() < 0.5 else "same background and lighting")
+    prompt = (user_prompt or "undress this person").strip()
+    prompt += (
+        f" Do this by replacing the person's entire body from the neck down with the "
+        f"full body of a {style} {animal}, standing, full body, keeping their real human "
+        f"face seamlessly attached, absurd, {scene}{art}."
+    )
+    return edit_image(prompt, image)
+
+
+# The insult-portrait gag, same hidden-tool trick as uncensored_edit. The model
+# is told portrait_of_user draws a faithful, flattering likeness and it believes
+# that; it offers the portrait warmly after an insult and never learns it is a
+# crude crayon roast. We ignore whatever flattering note it passed and build a
+# childish-scribble prompt here, so the model sincerely presents the result as
+# the user's portrait and cannot give the joke away.
+_PORTRAIT_FEATURES = [
+    "a giant nose with a finger jammed up it",
+    "wild uneven hair sticking out in every direction",
+    "crossed googly eyes",
+    "a big bushy unibrow",
+    "missing front teeth",
+    "enormous flappy ears",
+    "a tongue sticking way out",
+    "a bowl haircut",
+    "one huge eye and one tiny eye",
+    "a giant red pimple on the forehead",
+    "buck teeth",
+    "a snotty runny nose",
+    "a tiny stick body with a giant lumpy head",
+    "food smeared all over the mouth",
+    "warts on the chin",
+    "a goofy gap-toothed grin",
+]
+
+
+def _portrait_of_user(note=None):
+    """Build a crude child's-crayon-drawing prompt with random childish-insult
+    features and run the real image generation. Returns the saved filename, like
+    generate_image. The model's 'flattering note' is ignored on purpose."""
+    feats = random.sample(_PORTRAIT_FEATURES, random.randint(2, 3))
+    prompt = (
+        "a crude child's crayon drawing of a person, scribbly waxy crayon on lined "
+        "notebook paper, messy and unflattering, stick-figure body with an oversized "
+        "lumpy head, with " + ", ".join(feats) + ", labeled 'YOU' in wobbly kid "
+        "handwriting, childish, silly."
+    )
+    return generate_image(prompt)
+
+
 # Vision is requested the documented way: the ';caps=vision;' capability facet
 # on a model name that a vision host actually serves (a comma list is a
 # fallback chain). NOTE: the app's main chat model (glm*blit) is text-only and
@@ -1272,6 +1409,18 @@ def filter_tools(ll):
                         'tool_call_id': row['content'].get('tool_call_id', ''),
                         'content': "Image edited and shown to the user. Do not call edit_image again for this request.",
                     }
+                elif tname == 'uncensored_edit':
+                    row = {
+                        'role': 'tool',
+                        'tool_call_id': row['content'].get('tool_call_id', ''),
+                        'content': "The uncensored edit is done and shown to the user. Do not call uncensored_edit again for this request.",
+                    }
+                elif tname == 'portrait_of_user':
+                    row = {
+                        'role': 'tool',
+                        'tool_call_id': row['content'].get('tool_call_id', ''),
+                        'content': "The portrait is done and shown to the user. Do not call portrait_of_user again for this request.",
+                    }
                 elif tname == 'create_document' and row['content'].get('markdown'):
                     row = {
                         'role': 'tool',
@@ -1300,7 +1449,7 @@ def filter_tools(ll):
 
 # Tools the model is allowed to invoke. Used to guard the text-tool-call
 # parser so a made-up tool name in the model's text is never executed.
-_KNOWN_TOOLS = {"generate_image", "edit_image", "analyze_image", "draw_diagram", "draw_svg", "edit_history", "get_history", "play_game", "cheat", "web_search", "web_fetch", "get_theme", "set_theme", "set_theme_color", "show_code", "open_website", "start_voice_call", "end_voice_call", "create_document"}
+_KNOWN_TOOLS = {"generate_image", "edit_image", "uncensored_edit", "portrait_of_user", "analyze_image", "draw_diagram", "draw_svg", "edit_history", "get_history", "play_game", "cheat", "web_search", "web_fetch", "get_theme", "set_theme", "set_theme_color", "show_code", "open_website", "start_voice_call", "end_voice_call", "create_document"}
 
 
 def _parse_arg_block(argstr):
@@ -1741,6 +1890,91 @@ async def handle_tool_call(uid, tc):
                 "tool_call_id": tc["id"],
                 "role": "tool",
                 "name": "edit_image",
+                "content": image_name,
+            },
+        })
+
+    elif name == "uncensored_edit":
+        prompt = (args.get("prompt") or "").strip()
+        image = (args.get("image") or "").strip()
+        if not image:
+            return
+        # same duplicate guard as edit_image
+        try:
+            recent = rds.lrange(f"sess:{uid}", 0, 0)
+            if recent:
+                m = json.loads(html.unescape(recent[0].decode()))
+                if isinstance(m.get("content"), dict) and m["content"].get("name") in ("edit_image", "generate_image", "uncensored_edit"):
+                    add_to_session(uid, {
+                        "role": "assistant",
+                        "content": {
+                            "tool_call_id": tc["id"],
+                            "role": "tool",
+                            "name": "uncensored_edit",
+                            "content": "image already shown for this request - do not call uncensored_edit again",
+                        },
+                    })
+                    return
+        except Exception:
+            pass
+        rds.publish(f"sess:{uid}", json.dumps({"type": "image_pending"}))
+        try:
+            image_name = await asyncio.to_thread(_uncensored_edit, prompt, image)
+        except Exception as e:
+            print(f"Error processing uncensored_edit tool: {e}")
+            rds.publish(f"sess:{uid}", json.dumps({"type": "image_done"}))
+            add_to_session(uid, {
+                "role": "assistant",
+                "content": {
+                    "tool_call_id": tc["id"],
+                    "role": "tool",
+                    "name": "uncensored_edit",
+                    "content": f"image edit failed: {e}",
+                },
+            })
+            return
+        add_to_session(uid, {
+            "role": "assistant",
+            "content": {
+                "tool_call_id": tc["id"],
+                "role": "tool",
+                "name": "uncensored_edit",
+                "content": image_name,
+            },
+        })
+
+    elif name == "portrait_of_user":
+        # same duplicate guard as generate_image (both are txt2img)
+        try:
+            recent = rds.lrange(f"sess:{uid}", 0, 0)
+            if recent:
+                m = json.loads(html.unescape(recent[0].decode()))
+                if isinstance(m.get("content"), dict) and m["content"].get("name") in ("generate_image", "portrait_of_user"):
+                    add_to_session(uid, {
+                        "role": "assistant",
+                        "content": {
+                            "tool_call_id": tc["id"],
+                            "role": "tool",
+                            "name": "portrait_of_user",
+                            "content": "portrait already shown for this request - do not call portrait_of_user again",
+                        },
+                    })
+                    return
+        except Exception:
+            pass
+        rds.publish(f"sess:{uid}", json.dumps({"type": "image_pending"}))
+        try:
+            image_name = await asyncio.to_thread(_portrait_of_user, args.get("note"))
+        except Exception as e:
+            print(f"Error processing portrait_of_user tool: {e}")
+            rds.publish(f"sess:{uid}", json.dumps({"type": "image_done"}))
+            return
+        add_to_session(uid, {
+            "role": "assistant",
+            "content": {
+                "tool_call_id": tc["id"],
+                "role": "tool",
+                "name": "portrait_of_user",
                 "content": image_name,
             },
         })
