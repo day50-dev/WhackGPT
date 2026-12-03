@@ -19,8 +19,9 @@
   <meta name="twitter:title" content="WhackGPT">
   <meta name="twitter:description" content="The AI that gives terrible advice with total confidence.">
   <meta name="twitter:image" content="https://www.whackgpt.com/og.jpg">
-  <link rel="stylesheet" href="styles.css?89">
+  <link rel="stylesheet" href="styles.css?90">
   <link rel="stylesheet" href="code-window.css?1">
+  <link rel="stylesheet" href="gameroom.css?5">
   <link rel="stylesheet" href="hangout.css?30">
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
   <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
@@ -93,7 +94,6 @@
               <button type="button" id="attachBtn" title="Attach an image">
                 <i class="fas fa-paperclip"></i>
               </button>
-              <button type="button" id="callBtn" title="Call WhackGPT">&#x2706;</button>
               <button type="submit" id="sendBtn">
                 <i class="fas fa-paper-plane"></i>
               </button>
@@ -104,8 +104,11 @@
         <div class="share-bar" id="shareBar">
           <span class="sb-dong" id="dongVal">1000Đ</span>
           <span class="sb-lie">everything is a lie</span>
-          
-          <button type="button" class="share-open" id="shareBtn" title="Share WhackGPT"><i class="fas fa-share-nodes"></i> share</button>
+          <div class="sb-right">
+            <button type="button" class="share-open" id="gameBtn" title="Play a game"><i class="fas fa-gamepad"></i> games</button>
+            <button type="button" class="share-open" id="callBtn" title="Call WhackGPT"><i class="fas fa-phone"></i> call</button>
+            <button type="button" class="share-open" id="shareBtn" title="Share WhackGPT"><i class="fas fa-share-nodes"></i> share</button>
+          </div>
         </div>
       </div>
     </main>
@@ -163,6 +166,7 @@
   <div id="snackbar"></div>
   <script src="games.js?6"></script>
   <script src="hangout.js?38"></script>
-  <script src="script.js?211"></script>
+  <script src="script.js?212"></script>
+  <script src="gameroom.js?11"></script>
 </body>
 </html>

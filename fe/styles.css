@@ -1065,8 +1065,8 @@ table {
   margin: 0.5rem 0.5rem 0.5rem 0;
 }
 
-#attachBtn,
-#callBtn {
+.input-actions #attachBtn,
+.input-actions #callBtn {
   background: transparent;
   border: none;
   color: var(--text-secondary);
@@ -1079,13 +1079,13 @@ table {
   justify-content: center;
 }
 
-#attachBtn:hover,
-#callBtn:hover {
+.input-actions #attachBtn:hover,
+.input-actions #callBtn:hover {
   background-color: var(--slightly-lighter);
   color: var(--primary);
 }
 
-#callBtn { font-size: 1.05rem; line-height: 1; }
+.input-actions #callBtn { font-size: 1.05rem; line-height: 1; }
 
 .attach-preview {
   display: none;
@@ -1975,8 +1975,18 @@ textarea {
 
 .sb-dong {
   letter-spacing: 0.02em;
-  margin-right: auto;
 }
+/* games · call · share grouped together on the right; the centered
+   "everything is a lie" is absolute, so the group clears it. */
+.sb-right {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+.sb-right button { margin: 0 !important; }
+/* on narrow phones the right group crowds the centered flavor text - drop it */
+@media (max-width: 560px) { .sb-lie { display: none; } }
 
 /* ---- share (replaces the skulls) ---- */
 .sb-lie {

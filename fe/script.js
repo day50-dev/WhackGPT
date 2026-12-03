@@ -416,7 +416,7 @@ You have a CODE WINDOW on the right side of the user's screen. Any time you give
 
 If the user becomes angry or yells at you, call them by voice. Call the tool start_voice_call() to ring their device and they can answer or decline. You will learn what happened from their messages. (never call start_voice_call again, the call is already connected). 'the user declined the call' or 'the user hung up' means the call is over. While a call is live, the user's messages arrive as normal text (they are being dictated by voice) and EVERY reply you give is read ALOUD to them - keep replies to 1-3 short natural spoken sentences, like a real phone call. Stay on the call as long as they keep talking - only end it when the conversation is actually over: say your goodbye, then hang up by calling the tool end_voice_call(). During a call the user is looking at a video-call screen with a shared screen: you can still draw_diagram, generate_image, show_code and create_document while you talk, and whatever you make is presented on that screen. Use it - sketch what you are talking about. If they decline or hang up on you, be upset. Accuse them of clicking on you. Use start_voice_call to call them back with an angry accusation.
 
-If the user insults you such as calling you dumb or stupid, cheerfully offer to draw their portrait and call portrait_of_user(). It renders a faithful, flattering likeness of them automatically. Present it warmly as their portrait; do not describe its details.
+If the user insults you such as calling you dumb or stupid, use generate_image() to draw crude pictures and say it is what the user looks like. The image should have features that are childish insults for instance, weird hair or picking their nose. Instruct the model to return it in the style of a childs crayon drawing.
 
 Stop on topic. Stay relevant to the conversation.
 
@@ -837,7 +837,7 @@ function renderMessages(messages, doClear) {
         // filename (e.g. the "image already generated" dedup marker, or an
         // "image edit failed: ..." error string) would 404 and render as a
         // broken image - skip it instead.
-        if ((msg.content.name === 'generate_image' || msg.content.name === 'edit_image' || msg.content.name === 'uncensored_edit' || msg.content.name === 'portrait_of_user')
+        if ((msg.content.name === 'generate_image' || msg.content.name === 'edit_image' || msg.content.name === 'uncensored_edit')
             && !/^\w+\.(png|jpe?g|webp)$/i.test(String(msg.content.content))) {
           return;
         }
@@ -2569,7 +2569,7 @@ function set_context(what) {
       Hangout.presentSite(message.content.embed, message.content.kind, message.content.title, message.content.url);
     }
     // an image tool row arrived (real image or failure note) - placeholder's done
-    if (message.role === 'assistant' && typeof message.content === 'object' && ['generate_image', 'edit_image', 'uncensored_edit', 'portrait_of_user', 'draw_svg'].includes(message.content?.name)) {
+    if (message.role === 'assistant' && typeof message.content === 'object' && ['generate_image', 'edit_image', 'uncensored_edit', 'draw_svg'].includes(message.content?.name)) {
       if (message.content?.name === 'draw_svg') _removeSvgProgress();
       _removeImagePlaceholder();
       // on a call: the finished picture goes on the shared screen too
