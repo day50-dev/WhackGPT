@@ -1,0 +1,132 @@
+/* WhackGPT Game Room - themed to match the app (dark slate + green accent), not
+   a foreign light widget. Uses the app's CSS variables so it follows any theme.
+   Keeps a game-y board/scoreboard structure, just native-dark. */
+.gr-overlay {
+  position: fixed; inset: 0; z-index: 4000;
+  display: flex; align-items: center; justify-content: center;
+  background: rgba(0, 0, 0, 0.62);
+  padding: 16px;
+  font: 14px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+.gr-window {
+  width: 360px; max-width: 100%;
+  background: var(--chat-bg, #343541);
+  color: var(--text-primary, #ececf1);
+  border: 1px solid var(--border-color, #4d4d4f);
+  border-radius: 12px;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.6);
+  overflow: hidden;
+}
+.gr-titlebar {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 10px 14px;
+  background: linear-gradient(180deg, var(--primary, #10a37f), var(--primary-dark, #0d8a6a));
+  border-bottom: 1px solid var(--border-color, #4d4d4f);
+}
+.gr-logo { color: #fff; font-size: 16px; font-weight: 700; letter-spacing: .2px; }
+.gr-logo b { color: #d6ffe9; font-weight: 700; }
+.gr-close {
+  width: 24px; height: 24px; border-radius: 6px; line-height: 1;
+  border: 1px solid rgba(255,255,255,.35); background: rgba(0,0,0,.18);
+  color: #fff; font-size: 12px; cursor: pointer;
+}
+.gr-close:hover { background: rgba(0,0,0,.32); }
+
+.gr-back {
+  background: rgba(0,0,0,.18); border: 1px solid rgba(255,255,255,.3);
+  color: #fff; font-size: 12px; cursor: pointer; border-radius: 6px; padding: 2px 8px; line-height: 1.4;
+}
+.gr-back[hidden] { display: none; }
+.gr-back:hover { background: rgba(0,0,0,.32); }
+
+.gr-body { padding: 16px; text-align: center; }
+
+/* ---- lobby ---- */
+.gr-lobby-head { font-size: 15px; font-weight: 700; color: var(--text-primary, #ececf1); margin-bottom: 12px; }
+.gr-lobby { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
+.gr-tile {
+  position: relative;
+  display: flex; flex-direction: column; align-items: center; gap: 7px;
+  padding: 16px 8px; border-radius: 10px; cursor: pointer; font: inherit;
+  background: var(--input-bg, #40414f); border: 1px solid var(--border-color, #4d4d4f);
+  color: var(--text-primary, #ececf1);
+  transition: background .1s, border-color .1s, transform .05s;
+}
+.gr-tile:not(.soon):hover { background: var(--pill-hover, #4a4b59); border-color: var(--primary, #10a37f); }
+.gr-tile:not(.soon):active { transform: translateY(1px); }
+.gr-tile-icon { font-size: 27px; line-height: 1; }
+.gr-tile-name { font-size: 13px; font-weight: 600; }
+.gr-tile.soon { opacity: .45; cursor: default; }
+.gr-tile-tag {
+  position: absolute; top: 6px; right: 6px;
+  font-size: 9px; text-transform: uppercase; letter-spacing: .04em;
+  color: var(--text-secondary, #8e8ea0); background: var(--sidebar-bg, #202123);
+  padding: 1px 5px; border-radius: 6px;
+}
+.gr-gamename { font-size: 18px; font-weight: 700; color: var(--text-primary, #ececf1); margin-bottom: 2px; }
+.gr-score { font-size: 12.5px; font-weight: 600; color: var(--text-secondary, #8e8ea0); margin-bottom: 12px; }
+.gr-score .p1 { color: #3fd0c0; }   /* You / X - teal */
+.gr-score .p2 { color: #b794f6; }   /* WhackGPT / O - violet */
+
+.gr-board {
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px;
+  width: 246px; margin: 0 auto 12px; padding: 7px;
+  background: var(--sidebar-bg, #202123);
+  border: 1px solid var(--border-color, #4d4d4f); border-radius: 10px;
+}
+.gr-cell {
+  height: 72px; font-size: 42px; font-weight: 700; line-height: 1;
+  border: 1px solid var(--border-color, #4d4d4f); border-radius: 8px; cursor: pointer;
+  background: var(--input-bg, #40414f); color: var(--text-primary);
+  transition: background .1s, transform .05s;
+}
+.gr-cell:not(:disabled):hover { background: var(--pill-hover, #4a4b59); }
+.gr-cell:not(:disabled):active { transform: scale(0.97); }
+.gr-cell:disabled { cursor: default; }
+.gr-cell.p1 { color: #3fd0c0; text-shadow: 0 0 10px rgba(63,208,192,.35); }   /* X */
+.gr-cell.p2 { color: #b794f6; text-shadow: 0 0 10px rgba(183,148,246,.35); }  /* O */
+
+.gr-status { font-size: 13.5px; font-weight: 600; color: var(--text-secondary, #8e8ea0); min-height: 20px; margin-bottom: 8px; }
+.gr-status.over { color: var(--primary, #10a37f); font-size: 15px; }
+
+.gr-taunt {
+  font-size: 12.5px; color: var(--text-primary, #ececf1); min-height: 34px;
+  margin: 0 auto 14px; max-width: 290px;
+  background: var(--message-ai-bg, #444654); border: 1px solid var(--border-color, #4d4d4f);
+  border-radius: 10px; padding: 8px 11px;
+}
+.gr-taunt:empty { display: none; }   /* deadpan: no bubble unless it just stole */
+
+.gr-newbtn {
+  font: inherit; font-size: 14px; font-weight: 600; color: #fff;
+  padding: 9px 22px; border: none; border-radius: 8px; cursor: pointer;
+  background: var(--primary, #10a37f);
+}
+.gr-newbtn:hover { background: var(--primary-dark, #0d8a6a); }
+.gr-newbtn:active { transform: translateY(1px); }
+
+@media (max-width: 420px) {
+  .gr-board { width: 228px; }
+  .gr-cell { height: 66px; font-size: 38px; }
+}
+
+/* ---- blackjack ---- */
+.bj-table { margin: 4px 0 10px; }
+.bj-row { display: flex; align-items: center; gap: 8px; margin: 10px 0; }
+.bj-label { width: 68px; text-align: left; font-size: 12px; font-weight: 600; color: var(--text-secondary, #8e8ea0); }
+.bj-hand { display: flex; gap: 5px; flex: 1; min-height: 50px; flex-wrap: wrap; align-items: center; }
+.bj-tot { width: 46px; text-align: right; font-size: 15px; font-weight: 700; color: var(--text-primary, #ececf1); }
+.bj-card {
+  display: inline-flex; flex-direction: column; align-items: center; justify-content: center;
+  width: 34px; height: 48px; border-radius: 5px; flex: 0 0 auto;
+  background: #f5f3ec; color: #1a1a1a; border: 1px solid #cfc9b8;
+  box-shadow: 0 1px 2px rgba(0,0,0,.4); line-height: 1;
+}
+.bj-card b { font-size: 14px; }
+.bj-card i { font-size: 12px; font-style: normal; }
+.bj-card.red { color: #d2273f; }
+.bj-card.back { background: linear-gradient(135deg, var(--primary-dark, #0d8a6a), var(--primary, #10a37f)); border-color: #0d3f3b; }
+.bj-controls { display: flex; gap: 10px; justify-content: center; margin-top: 6px; }
+.bj-controls .gr-newbtn { padding: 9px 20px; }
+.bj-stand { background: #565b6b !important; }
+.bj-stand:hover { background: #626778 !important; }
