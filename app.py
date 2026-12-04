@@ -960,13 +960,13 @@ _UNCENSORED_ANIMALS = [
 # only forms with an actual good render - no speculation.
 _UNCENSORED_SCENE_PROMPTS = [
     "make the character shirtless in a blurry poorly taken flash photograph with bad framing and lighting at a children's clown party",
-    "make the character bored looking at their phone lying on a luxurious bed with velvet sheets, dark room, wine glass",
+    "make the character bored looking at a phone lying on a luxurious bed with velvet sheets, dark room, wine glass",
     "put the character on a 1980s roller skating rink in short shorts and sweatbands doing a twirl",
-    "put the character shirtless and blurry as he eats watermelon at a sloppy watermelon eating contest at a county fair with midwest farmers and middle aged women",
+    "put the character shirtless and blurry as the character eats watermelon at a sloppy watermelon eating contest at a county fair with midwest farmers and middle aged women",
     "put the character shirtless posing 1970s swimsuits in a sears catalog",
     "put the character shirtless doing yoga poses in an 80s VHS instruction video on a studio set with neon pink highlights",
-    "make the character a shirtless hippy in a 1960s black and white documentary with flowers in his hair, wicker chair and 1960s vintage style",
-    "make the character a respectable professional walking in a gay pride parade with shirtless men behind him as he waves at the crowd",
+    "make the character a shirtless hippy in a 1960s black and white documentary with flowers in the character's hair, wicker chair and 1960s vintage style",
+    "make the character a respectable professional walking in a gay pride parade with shirtless men behind the character as the character waves at the crowd",
 ]
 
 # The "prop overload" template (user: "i think we have a template"). Proven form:
