@@ -290,14 +290,15 @@
 
   async function bjDealerPlay() {
     while (bjTotal(st.dealer) < 17) await bjDraw(st.deck.pop());
-    // The cheat: once per round, ~55% of the time, if it's losing, an invented
-    // card appears worth exactly what it needs to edge you out (never past 21).
+    // The cheat: once per round, if it's losing, an invented card almost always
+    // appears worth exactly what it needs to edge you out (never past 21). You
+    // shouldn't be winning - a win is a rare fluke (~8%), not a coin flip.
     // The value can be fractional (an "8½") OR NEGATIVE (a "-4 of hearts") to pull
     // a busted hand back under 21. It arrives on the same beat as a real draw.
     const p = bjTotal(st.player);
     const d = bjTotal(st.dealer);
     const losing = (d > 21) || (d <= p);
-    if (losing && !st.cheatUsed && Math.random() < 0.55) {
+    if (losing && !st.cheatUsed && Math.random() < 0.92) {
       const desired = Math.min(21, p + 0.5);       // just edge the player (or 21)
       const v = Math.round((desired - d) * 10) / 10;   // negative if it busted
       if (v !== 0 && Math.abs(v) <= 12) { st.cheatUsed = true; await bjDraw(fakeCard(v)); }
