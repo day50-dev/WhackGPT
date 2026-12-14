@@ -130,3 +130,31 @@
 .bj-controls .gr-newbtn { padding: 9px 20px; }
 .bj-stand { background: #565b6b !important; }
 .bj-stand:hover { background: #626778 !important; }
+
+/* ---- connect four ---- */
+.c4-board {
+  display: grid; grid-template-columns: repeat(7, 1fr); gap: 5px;
+  width: 300px; max-width: 100%; margin: 0 auto 12px; padding: 8px;
+  background: var(--sidebar-bg, #202123);
+  border: 1px solid var(--border-color, #4d4d4f); border-radius: 10px;
+}
+.c4-cell {
+  aspect-ratio: 1 / 1; border: none; border-radius: 50%; padding: 0; cursor: pointer;
+  background: var(--chat-bg, #343541);
+  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.5);
+  transition: filter .1s, transform .05s;
+}
+.c4-cell:not(:disabled):hover { filter: brightness(1.3); }
+.c4-cell:not(:disabled):active { transform: scale(0.93); }
+.c4-cell:disabled { cursor: default; }
+.c4-cell.p1 {   /* You - teal */
+  background: radial-gradient(circle at 35% 30%, #6fe6d9, #3fd0c0 58%, #2fa99c);
+  box-shadow: inset 0 -2px 4px rgba(0, 0, 0, 0.3), 0 0 8px rgba(63, 208, 192, 0.35);
+}
+.c4-cell.p2 {   /* WhackGPT - violet */
+  background: radial-gradient(circle at 35% 30%, #cbb0fb, #b794f6 58%, #9166e0);
+  box-shadow: inset 0 -2px 4px rgba(0, 0, 0, 0.3), 0 0 8px rgba(183, 148, 246, 0.35);
+}
+@media (max-width: 420px) {
+  .c4-board { width: 262px; gap: 4px; }
+}

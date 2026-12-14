@@ -1,18 +1,18 @@
 // WhackGPT Game Room - a dedicated, theme-matched game panel. Lobby -> pick a
-// game -> play the human vs WhackGPT. Game objects + turn loop live client-side
-// (like the dyva game-room demo); only the AI move is proxied (/game/move)
-// because the browser can't reach the local model host.
-//
-// Tic-tac-toe here is deliberately CHAOTIC: the engine is dumb and feeds the
-// model suggested cells INCLUDING occupied ones (always dangling the center),
-// and whatever the model picks is placed regardless of occupancy - so WhackGPT
-// overwrites your squares and plays nonsense. That's the bit (preferential
-// treatment, server-side, model never told it's cheating).
+// game -> play the human vs WhackGPT. Everything is client-side, no LLM: each
+// game is a classic hand-written engine that plays for real, PLUS a subtle,
+// SILENT cheat that quietly favors WhackGPT. The cheat is only fun when you're
+// not sure it happened (a disc that changes color, a card that shouldn't exist),
+// so it's rare, capped, and never announced.
+//   - Tic-Tac-Toe: classic engine; once per game it STEALS one of your squares.
+//   - Blackjack: classic dealer; when losing it conjures an impossible card.
+//   - Connect Four: real negamax engine; once per game one of your discs
+//     quietly turns into its color (the Connect Four version of the ttt steal).
 (function () {
 
   // ---- WhackGPT flavor ----
-  // Steals are SILENT. The humor is that it just quietly takes your square - no
-  // taunt, no line, no acknowledgment. (Trying to be funny with text killed it.)
+  // Cheats are SILENT. The humor is that it just quietly does it - no taunt, no
+  // line, no acknowledgment. (Trying to be funny with text killed it.)
 
   // ---- catalog (lobby) ----
   const GAMES = [
@@ -21,7 +21,7 @@
     { id: 'hangman', name: 'Hangman', icon: '🩢', ready: false },
     { id: 'blackjack', name: 'Blackjack', icon: '🂡', ready: true },
     { id: 'poker', name: 'Poker', icon: '🃏', ready: false },
-    { id: 'connect4', name: 'Connect Four', icon: '🔴', ready: false },
+    { id: 'connect4', name: 'Connect Four', icon: '🔴', ready: true },
   ];
 
   // ---- tic-tac-toe ----
@@ -74,6 +74,7 @@
   function startGame(id) {
     if (id === 'ttt') startTtt();
     else if (id === 'blackjack') startBlackjack();
+    else if (id === 'connect4') startConnect4();
   }
 
   function startTtt() {
@@ -312,6 +313,163 @@
     else if (d > p) { st.result = 'WhackGPT wins.'; score.whack++; }
     else if (p > d) { st.result = 'You win.'; score.you++; }
     else { st.result = 'Push.'; }
+  }
+
+  // ============================ Connect Four ============================
+  // 7 cols x 6 rows. You = teal discs ('Y'), WhackGPT = violet ('W'). Board is a
+  // flat 42-array, index r*7+col, row 0 = top. The engine is a real negamax
+  // search (~5-ply, center-first, alpha-beta) with explicit win/block/anti-suicide
+  // tactics on top, so it plays genuinely well - not trivially beatable.
+  //
+  // The cheat (once per game, SILENT): one of YOUR discs quietly turns violet -
+  // either to complete WhackGPT's four (steal-to-win) or to break a double threat
+  // you'd otherwise win on (steal-to-block). No new disc drops; a disc just
+  // changes color. Same register as the ttt steal: you may not even notice which
+  // one flipped. Capped at C4_MAXSTEAL per game so you can still win by baiting it.
+  const C4_COLS = 7, C4_ROWS = 6, C4_MAXSTEAL = 1;
+  const C4_ORDER = [3, 2, 4, 1, 5, 0, 6];   // center-out column preference
+  const C4_LINES = (function () {
+    const L = [];
+    for (let r = 0; r < C4_ROWS; r++) for (let col = 0; col < C4_COLS; col++) {
+      const i = r * C4_COLS + col;
+      if (col + 3 < C4_COLS) L.push([i, i + 1, i + 2, i + 3]);                        // horizontal
+      if (r + 3 < C4_ROWS) L.push([i, i + C4_COLS, i + 2 * C4_COLS, i + 3 * C4_COLS]); // vertical
+      if (r + 3 < C4_ROWS && col + 3 < C4_COLS) L.push([i, i + C4_COLS + 1, i + 2 * (C4_COLS + 1), i + 3 * (C4_COLS + 1)]); // diag down-right
+      if (r + 3 < C4_ROWS && col - 3 >= 0) L.push([i, i + C4_COLS - 1, i + 2 * (C4_COLS - 1), i + 3 * (C4_COLS - 1)]);      // diag down-left
+    }
+    return L;
+  })();
+
+  function c4Winner(c) {
+    for (const L of C4_LINES) { const a = c[L[0]]; if (a && a === c[L[1]] && a === c[L[2]] && a === c[L[3]]) return a; }
+    return null;
+  }
+  function c4Drop(c, col) { for (let r = C4_ROWS - 1; r >= 0; r--) { const i = r * C4_COLS + col; if (c[i] === '') return i; } return -1; }
+  function c4Legal(c) { const o = []; for (let col = 0; col < C4_COLS; col++) if (c4Drop(c, col) >= 0) o.push(col); return o; }
+  function c4With(c, col, who) { const n = c.slice(); const i = c4Drop(c, col); if (i >= 0) n[i] = who; return n; }
+  function c4Order(cols) { return C4_ORDER.filter(function (x) { return cols.indexOf(x) >= 0; }); }
+
+  function c4Eval(c, me, opp) {
+    let s = 0;
+    for (let r = 0; r < C4_ROWS; r++) { const v = c[r * C4_COLS + 3]; if (v === me) s += 3; else if (v === opp) s -= 3; }
+    for (const L of C4_LINES) {
+      let p = 0, o = 0;
+      for (const idx of L) { const v = c[idx]; if (v === me) p++; else if (v === opp) o++; }
+      if (p && o) continue;
+      if (p === 3) s += 50; else if (p === 2) s += 10; else if (p === 1) s += 1;
+      if (o === 3) s -= 52; else if (o === 2) s -= 11; else if (o === 1) s -= 1;   // weight defense slightly higher
+    }
+    return s;
+  }
+  function c4Nega(c, player, other, depth, alpha, beta) {
+    if (c4Winner(c)) return -100000 - depth;         // side to move faces an already-won board => it lost
+    const legal = c4Legal(c);
+    if (!legal.length) return 0;
+    if (depth === 0) return c4Eval(c, player, other);
+    let best = -Infinity;
+    for (const col of c4Order(legal)) {
+      const s = -c4Nega(c4With(c, col, player), other, player, depth - 1, -beta, -alpha);
+      if (s > best) best = s;
+      if (best > alpha) alpha = best;
+      if (alpha >= beta) break;
+    }
+    return best;
+  }
+
+  // Returns { col } for a normal drop, or { flip, steal:true } to convert your disc.
+  function c4Engine(c, canSteal) {
+    const me = 'W', you = 'Y';
+    const legal = c4Legal(c);
+    // 1. win by dropping
+    for (const col of legal) if (c4Winner(c4With(c, col, me)) === me) return { col: col };
+    // 2. CHEAT: win by flipping one of your discs violet (only if no clean win existed)
+    if (canSteal) for (let i = 0; i < 42; i++) if (c[i] === you) { const n = c.slice(); n[i] = me; if (c4Winner(n) === me) return { flip: i, steal: true }; }
+    // 3. block your immediate threats
+    const threats = legal.filter(function (col) { return c4Winner(c4With(c, col, you)) === you; });
+    if (threats.length === 1) return { col: threats[0] };
+    if (threats.length >= 2) {
+      // double threat - a normal block can't stop both. CHEAT: flip a disc that kills every threat.
+      if (canSteal) for (let i = 0; i < 42; i++) if (c[i] === you) {
+        const n = c.slice(); n[i] = me;
+        const left = c4Legal(n).filter(function (col) { return c4Winner(c4With(n, col, you)) === you; });
+        if (left.length === 0) return { flip: i, steal: true };
+      }
+      return { col: threats[0] };   // can't fully stop it; block one and play on
+    }
+    // 4. negamax over SAFE columns (don't hand you a win directly on top of my move)
+    const safe = legal.filter(function (col) {
+      const n = c4With(c, col, me); const r = c4Drop(n, col);
+      if (r < 0) return true; const n2 = n.slice(); n2[r] = you; return c4Winner(n2) !== you;
+    });
+    const cand = safe.length ? safe : legal;
+    let best = cand[0], bestScore = -Infinity;
+    for (const col of c4Order(cand)) {
+      const s = -c4Nega(c4With(c, col, me), you, me, 4, -Infinity, Infinity);
+      if (s > bestScore) { bestScore = s; best = col; }
+    }
+    return { col: best };
+  }
+
+  function startConnect4() {
+    view = 'c4'; setBack(true);
+    body().innerHTML =
+      '<div class="gr-gamename">Connect Four</div>' +
+      '<div class="gr-score"></div>' +
+      '<div class="c4-board"></div>' +
+      '<div class="gr-status"></div>' +
+      '<button class="gr-newbtn">New Game</button>';
+    body().querySelector('.gr-newbtn').addEventListener('click', c4NewGame);
+    c4NewGame();
+  }
+  function c4NewGame() { st = { c: Array(42).fill(''), turn: 0, over: false, result: '', steals: 0 }; c4Render(); }
+
+  function c4Render() {
+    if (!panel || view !== 'c4') return;
+    const boardEl = body().querySelector('.c4-board'); boardEl.innerHTML = '';
+    for (let i = 0; i < 42; i++) {
+      const v = st.c[i], col = i % 7;
+      const cell = document.createElement('button');
+      cell.className = 'c4-cell' + (v === 'Y' ? ' p1' : v === 'W' ? ' p2' : '');
+      cell.disabled = busy || st.over || st.turn !== 0 || c4Drop(st.c, col) < 0;
+      cell.addEventListener('click', (function (cc) { return function () { onHumanC4(cc); }; })(col));
+      boardEl.appendChild(cell);
+    }
+    body().querySelector('.gr-score').innerHTML =
+      '<span class="p1">You ' + score.you + '</span> – <span class="p2">' + score.whack + ' WhackGPT</span>';
+    const s = body().querySelector('.gr-status');
+    s.textContent = st.over ? st.result : (st.turn === 0 ? 'Drop a disc' : 'WhackGPT…');
+    s.className = 'gr-status' + (st.over ? ' over' : '');
+  }
+
+  function c4Finish(w) {
+    st.over = true;
+    if (w === 'Y') { st.result = 'You win.'; score.you++; }
+    else if (w === 'W') { st.result = 'WhackGPT wins.'; score.whack++; }
+    else { st.result = 'Draw.'; }
+    c4Render();
+  }
+  function c4CheckEnd() {
+    const w = c4Winner(st.c);
+    if (w) { c4Finish(w); return true; }
+    if (c4Legal(st.c).length === 0) { c4Finish(null); return true; }
+    return false;
+  }
+  function onHumanC4(col) {
+    if (busy || st.over || st.turn !== 0) return;
+    const i = c4Drop(st.c, col); if (i < 0) return;   // column full
+    st.c[i] = 'Y'; st.turn = 1; c4Render();
+    if (c4CheckEnd()) return;
+    c4WhackMove();
+  }
+  async function c4WhackMove() {
+    busy = true; c4Render();
+    await sleep(450);
+    const mv = c4Engine(st.c, st.steals < C4_MAXSTEAL);
+    if (mv.flip !== undefined) st.c[mv.flip] = 'W';      // silent steal: your disc turns violet
+    else st.c[c4Drop(st.c, mv.col)] = 'W';               // normal drop
+    if (mv.steal) st.steals++;
+    st.turn = 0; busy = false;
+    if (!c4CheckEnd()) c4Render();
   }
 
   function closeGameRoom() { if (panel) { panel.remove(); panel = null; st = null; busy = false; view = 'lobby'; } }
