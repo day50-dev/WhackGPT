@@ -608,8 +608,22 @@
     const inp = body() && body().querySelector('.hm-input');
     if (inp) inp.value = '';
   }
+  // Shuffled "bag": deal through every word once (Fisher-Yates via shuffle()) with
+  // NO repeats, reshuffle when empty. Beats random()%len, which birthdays into
+  // repeats fast. Guard the reshuffle seam so you never get the same word twice.
+  let hmBag = [], hmBagLast = null;
+  function hmNext() {
+    if (hmBag.length === 0) {
+      hmBag = shuffle(HM_WORDS.slice());
+      if (hmBag.length > 1 && hmBag[hmBag.length - 1] === hmBagLast) {
+        const t = hmBag[0]; hmBag[0] = hmBag[hmBag.length - 1]; hmBag[hmBag.length - 1] = t;
+      }
+    }
+    hmBagLast = hmBag.pop();
+    return hmBagLast;
+  }
   function hmNewGame() {
-    const w = HM_WORDS[Math.floor(Math.random() * HM_WORDS.length)].toLowerCase();
+    const w = hmNext().toLowerCase();
     st = { word: w, guessed: new Set(), misses: [], wrong: 0, over: false, won: false };
     st.reveal = w.split('').map(function () { return false; });   // even the space must be guessed
     hmRender();
