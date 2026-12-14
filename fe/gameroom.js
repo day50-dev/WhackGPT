@@ -18,7 +18,7 @@
   const GAMES = [
     { id: 'ttt', name: 'Tic-Tac-Toe', icon: '❌⭕', ready: true },
     { id: 'chess', name: 'Chess', icon: '♟', ready: false },
-    { id: 'hangman', name: 'Hangman', icon: '🩢', ready: false },
+    { id: 'hangman', name: 'Hangman', icon: '🩢', ready: true },
     { id: 'blackjack', name: 'Blackjack', icon: '🂡', ready: true },
     { id: 'poker', name: 'Poker', icon: '🃏', ready: false },
     { id: 'connect4', name: 'Connect Four', icon: '🔴', ready: true },
@@ -75,6 +75,7 @@
     if (id === 'ttt') startTtt();
     else if (id === 'blackjack') startBlackjack();
     else if (id === 'connect4') startConnect4();
+    else if (id === 'hangman') startHangman();
   }
 
   function startTtt() {
@@ -470,6 +471,177 @@
     if (mv.steal) st.steals++;
     st.turn = 0; busy = false;
     if (!c4CheckEnd()) c4Render();
+  }
+
+  // ============================ Hangman ============================
+  // Honest hangman - NO cheat mechanic. The whole joke is the dictionary: where
+  // normal hangman uses common words, this uses absurdly long / impossibly obscure
+  // ones (plus pretentious accented loanwords). You basically can't win, and the
+  // "unfairness" is entirely the word list, not a trick.
+  //
+  // You GUESS BY TYPING into a text input (captured on keyup) - there is NO
+  // on-screen keyboard. Showing an A-Z keyboard isn't the joke and it hands you
+  // which accents exist; instead you just type, and you have to figure out the
+  // é / œ / ' / space yourself. Accents are REQUIRED, not normalized (user: "you
+  // need the accents to get the word"): é is its own letter, typing e will NOT
+  // reveal É. Space and punctuation must be typed too ("déjà vu", "hors d'œuvre").
+  // Classic 6-miss gallows. HM_SPECIAL (accents/punct in the dict) is used only to
+  // validate typed input, not displayed. The dictionary is the whole gag.
+  const HM_WORDS = [
+    'electroencephalograph', 'hippopotomonstrosesquipedalian', 'honorificabilitudinitatibus',
+    'dichlorodifluoromethane', 'hexamethylenetetramine', 'andrianampoinimerina',
+    'dichlorodiphenyltrichloroethane', 'pneumonoultramicroscopicsilicovolcanoconiosis',
+    'tetrahydrocannabinol', 'magnetohydrodynamics', 'pneumoencephalogram', 'glomerulonephritis',
+    'otorhinolaryngology', 'hemidemisemiquavers', 'hyperparathyroidism', 'dihydrostreptomycin',
+    'adrenocorticotropic', 'triskaidekaphobia', 'thrombophlebitide', 'pentylenetetrazols',
+    'sesquioxide', 'quincunx', 'exequy', 'psalterium', 'infralapsarian', 'brachypterous',
+    'pteridophyte', 'orthopterous', 'lepidopterology', 'archaeopteryxes', 'dipterocarpaceous',
+    'crossopterygian', 'myxomatosis', 'pyxidium', 'coccyx', 'zygophyllaceous', 'shijiazhuang',
+    'bodajoz', 'orjonikidze', 'coadjutrix', 'jambeaux', 'réseaux', 'émigré', 'divorcée', 'née',
+    'déjà vu', 'façade', 'smörgåsbord', 'naïve', "hors d'œuvre",
+    'chargoggagoggmanchauggagoggchaubunagungamaugg',
+    'llanfairpwllgwyngyllgogerychwyrndrobwllllantysiliogogogoch',
+    'taumatawhakatangihangakoauauotamateaturipukakapikimaungahoronukupokaiwhenuakitanatahu',
+  ];
+  // Every accented letter used anywhere in the dictionary, for the extra keys.
+  const HM_SPECIAL = (function () {
+    const set = {};
+    for (const w of HM_WORDS) for (const ch of w.toLowerCase()) if (ch !== ' ' && !/[a-z]/.test(ch)) set[ch] = 1;
+    return Object.keys(set).sort();
+  })();
+  // One-line gloss shown when the round ends (user: "it'll be fun"). Keyed to the
+  // exact dictionary string. Deadpan-informative; the comedy is being handed an
+  // encyclopedia entry for the horror you just lost to.
+  const HM_DEF = {
+    'electroencephalograph': 'an instrument that records the brain\'s electrical activity as an EEG',
+    'hippopotomonstrosesquipedalian': 'relating to very long words (and, fittingly, a very long word)',
+    'honorificabilitudinitatibus': 'the state of being able to achieve honours; the longest word in Shakespeare',
+    'dichlorodifluoromethane': 'a chlorofluorocarbon once used as a refrigerant and aerosol propellant (Freon-12)',
+    'hexamethylenetetramine': 'a crystalline compound used as a urinary antiseptic and in curing resins',
+    'andrianampoinimerina': 'the Merina king who unified much of Madagascar in the late 1700s',
+    'dichlorodiphenyltrichloroethane': 'DDT, the once-ubiquitous and now largely banned synthetic insecticide',
+    'pneumonoultramicroscopicsilicovolcanoconiosis': 'a lung disease from inhaling fine silica dust; the longest word in major dictionaries',
+    'tetrahydrocannabinol': 'THC, the main psychoactive compound in cannabis',
+    'magnetohydrodynamics': 'the study of electrically conducting fluids such as plasmas in magnetic fields',
+    'pneumoencephalogram': 'an old brain X-ray taken after replacing spinal fluid with air',
+    'glomerulonephritis': 'inflammation of the tiny filtering units of the kidney',
+    'otorhinolaryngology': 'the medical specialty of the ear, nose, and throat',
+    'hemidemisemiquavers': 'sixty-fourth notes in music',
+    'hyperparathyroidism': 'overactivity of the parathyroid glands, raising blood calcium',
+    'dihydrostreptomycin': 'a semisynthetic aminoglycoside antibiotic derived from streptomycin',
+    'adrenocorticotropic': 'describing ACTH, the hormone that stimulates the adrenal cortex',
+    'triskaidekaphobia': 'fear of the number thirteen',
+    'thrombophlebitide': 'inflammation of a vein caused by a blood clot',
+    'pentylenetetrazols': 'a convulsant drug once used as a circulatory and respiratory stimulant',
+    'sesquioxide': 'an oxide with three oxygen atoms to every two of another element',
+    'quincunx': 'an arrangement of five points, four in a square with one in the centre',
+    'exequy': 'a funeral rite or procession',
+    'psalterium': 'the third stomach chamber of a ruminant; also a book of psalms',
+    'infralapsarian': 'holding that God\'s decree of election came after the Fall',
+    'brachypterous': 'having short or rudimentary wings',
+    'pteridophyte': 'a flowerless, spore-bearing vascular plant such as a fern',
+    'orthopterous': 'belonging to the insect order of grasshoppers, crickets, and locusts',
+    'lepidopterology': 'the study of butterflies and moths',
+    'archaeopteryxes': 'the feathered Jurassic creatures often called the earliest birds',
+    'dipterocarpaceous': 'relating to a family of tall tropical hardwood trees with two-winged fruit',
+    'crossopterygian': 'a lobe-finned fish of the group ancestral to land vertebrates',
+    'myxomatosis': 'a lethal viral disease of rabbits',
+    'pyxidium': 'a seed capsule that opens by a little lid',
+    'coccyx': 'the tailbone at the base of the spine',
+    'zygophyllaceous': 'relating to the caltrop and creosote-bush family of plants',
+    'shijiazhuang': 'the capital city of China\'s Hebei province',
+    'bodajoz': 'a city in western Spain near the Portuguese border (Badajoz)',
+    'orjonikidze': 'a former Soviet name for the city now called Vladikavkaz',
+    'coadjutrix': 'a female assistant, especially to a bishop',
+    'jambeaux': 'medieval armour for the legs; shin guards',
+    'réseaux': 'networks or grids (French); also the reference grid on an astronomical plate',
+    'émigré': 'a person who has emigrated, often for political reasons',
+    'divorcée': 'a divorced woman',
+    'née': 'born; used to give a woman\'s maiden name',
+    'déjà vu': 'the eerie sense of having already lived the present moment',
+    'façade': 'the front face of a building, or a deceptive outward appearance',
+    'smörgåsbord': 'a buffet of many small Swedish dishes; any wide, varied assortment',
+    'naïve': 'showing a lack of experience, wisdom, or judgement',
+    "hors d'œuvre": 'a small savoury dish served before the main meal; an appetiser',
+    'chargoggagoggmanchauggagoggchaubunagungamaugg': 'Webster Lake in Massachusetts, bearer of the longest place name in the US',
+    'llanfairpwllgwyngyllgogerychwyrndrobwllllantysiliogogogoch': 'a village on Anglesey, Wales, famous for its enormous name',
+    'taumatawhakatangihangakoauauotamateaturipukakapikimaungahoronukupokaiwhenuakitanatahu': 'a hill in New Zealand with one of the longest place names on Earth',
+  };
+  const HM_FRAMES = [
+    ' +---+\n |   |\n     |\n     |\n     |\n     |\n=======',
+    ' +---+\n |   |\n O   |\n     |\n     |\n     |\n=======',
+    ' +---+\n |   |\n O   |\n |   |\n     |\n     |\n=======',
+    ' +---+\n |   |\n O   |\n/|   |\n     |\n     |\n=======',
+    ' +---+\n |   |\n O   |\n/|\\  |\n     |\n     |\n=======',
+    ' +---+\n |   |\n O   |\n/|\\  |\n/    |\n     |\n=======',
+    ' +---+\n |   |\n O   |\n/|\\  |\n/ \\  |\n     |\n=======',
+  ];
+  const HM_MAXWRONG = 6;
+
+  function startHangman() {
+    view = 'hm'; setBack(true);
+    body().innerHTML =
+      '<div class="gr-gamename">Hangman</div>' +
+      '<div class="gr-score"></div>' +
+      '<pre class="hm-gallows"></pre>' +
+      '<div class="hm-word"></div>' +
+      '<div class="hm-misses"></div>' +
+      '<div class="gr-status"></div>' +
+      '<div class="hm-def"></div>' +
+      '<input class="hm-input" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="type a letter…">' +
+      '<button class="gr-newbtn">New Game</button>';
+    body().querySelector('.gr-newbtn').addEventListener('click', hmNewGame);
+    body().querySelector('.hm-input').addEventListener('keyup', hmKey);
+    hmNewGame();
+  }
+  // Type to guess: each keystroke is one letter guess (user: "you type the letter
+  // in it's e.onkeyup()"). Accept a-z, any accented/punct char that exists in the
+  // dictionary, and space. The box is cleared after every key so it never fills up.
+  function hmKey(e) {
+    if (!st || st.over) return;
+    let k = e.key;
+    if (k === ' ' || k === 'Spacebar') hmGuess(' ');
+    else if (k && k.length === 1) {
+      k = k.toLowerCase();
+      if (/[a-z]/.test(k) || HM_SPECIAL.indexOf(k) >= 0) hmGuess(k);
+    }
+    const inp = body() && body().querySelector('.hm-input');
+    if (inp) inp.value = '';
+  }
+  function hmNewGame() {
+    const w = HM_WORDS[Math.floor(Math.random() * HM_WORDS.length)].toLowerCase();
+    st = { word: w, guessed: new Set(), misses: [], wrong: 0, over: false, won: false };
+    st.reveal = w.split('').map(function () { return false; });   // even the space must be guessed
+    hmRender();
+  }
+  function hmGuess(g) {
+    if (st.over || st.guessed.has(g)) return;
+    st.guessed.add(g);
+    let hit = false;
+    for (let i = 0; i < st.word.length; i++) if (st.word[i] === g) { st.reveal[i] = true; hit = true; }
+    if (!hit) { st.wrong++; st.misses.push(g); }
+    if (st.reveal.every(Boolean)) { st.over = true; st.won = true; score.you++; }
+    else if (st.wrong >= HM_MAXWRONG) { st.over = true; st.won = false; score.whack++; }
+    hmRender();
+  }
+  function hmRender() {
+    if (!panel || view !== 'hm') return;
+    body().querySelector('.hm-gallows').textContent = HM_FRAMES[Math.min(st.wrong, HM_MAXWRONG)];
+    body().querySelector('.hm-word').textContent = st.word.split('').map(function (ch, i) {
+      return (st.reveal[i] || st.over) ? ch.toUpperCase() : '_';
+    }).join('');   // tight; spacing comes from letter-spacing in CSS, not literal spaces
+    body().querySelector('.hm-misses').textContent =
+      'Misses: ' + st.misses.map(function (m) { return m === ' ' ? '␣' : m.toUpperCase(); }).join(' ') + '  (' + st.wrong + '/' + HM_MAXWRONG + ')';
+    body().querySelector('.gr-score').innerHTML =
+      '<span class="p1">You ' + score.you + '</span> – <span class="p2">' + score.whack + ' WhackGPT</span>';
+    const s = body().querySelector('.gr-status');
+    s.textContent = st.over ? (st.won ? 'You win.' : 'WhackGPT wins.') : 'Type a letter';
+    s.className = 'gr-status' + (st.over ? ' over' : '');
+    body().querySelector('.hm-def').textContent = st.over
+      ? st.word.toUpperCase() + (HM_DEF[st.word] ? ' - ' + HM_DEF[st.word] : '')
+      : '';
+    const inp = body().querySelector('.hm-input');
+    if (inp) { inp.disabled = st.over; inp.value = ''; if (!st.over) inp.focus(); }
   }
 
   function closeGameRoom() { if (panel) { panel.remove(); panel = null; st = null; busy = false; view = 'lobby'; } }
