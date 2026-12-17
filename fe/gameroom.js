@@ -17,8 +17,7 @@
   // ---- catalog (lobby) ----
   const GAMES = [
     { id: 'ttt', name: 'Tic-Tac-Toe', icon: '❌⭕', ready: true },
-    { id: 'chess', name: 'Chess', icon: '♟', ready: false },
-    { id: 'hangman', name: 'Hangman', icon: '🩢', ready: true },
+    { id: 'hangman', name: 'Hangman', icon: '🔤', ready: true },
     { id: 'blackjack', name: 'Blackjack', icon: '🂡', ready: true },
     { id: 'poker', name: 'Poker', icon: '🃏', ready: false },
     { id: 'connect4', name: 'Connect Four', icon: '🔴', ready: true },
