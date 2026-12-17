@@ -659,6 +659,122 @@
     if (inp) { inp.disabled = st.over; inp.value = ''; if (!st.over) inp.focus(); }
   }
 
+  // ---- pictionary (bad faith) ----
+  // WhackGPT "plays" pictionary purely as an excuse to draw a crude, unflattering
+  // crayon portrait and then insult you. It REALLY draws (POST /image, the same
+  // txt2img the chat uses), but the "correct answer" is a scripted insult that has
+  // nothing to do with the drawing, so you CAN'T win: you burn 3 guesses, each
+  // gets a deadpan "no," then it reveals who it "really" is. NO LLM in the guessing
+  // loop - the draw-prompts, the answers and the rejections are all canned (the
+  // model isn't funny; the script is). Each round = { draw, answer }; they're paired
+  // but the answer is never what was drawn, which is the whole gag.
+  const PIC_STYLE = ', in the style of a crude childish crayon drawing, ugly messy scribbles, lopsided, MS Paint quality, white background';
+  const PIC_ROUNDS = [
+    { draw: 'a frumpy person with a giant double chin, a greasy comb-over and a stained tank top, picking their nose', answer: 'your ugly sister' },
+    { draw: 'a tired slouching person with huge eye bags, frizzy hair and a coffee-stained shirt', answer: 'you, in ten years' },
+    { draw: 'a cross-eyed person with buck teeth and a bowl haircut, grinning a big dumb grin', answer: 'your reflection' },
+    { draw: 'a sweaty man with a thick unibrow, hairy shoulders and a shirt two sizes too small', answer: 'your soulmate' },
+    { draw: 'a sour-faced person with curlers in their hair and a cigarette, scowling hard', answer: 'your mother-in-law' },
+    { draw: 'a smug person with a patchy orange spray tan, fake white teeth and a bad comb-over, winking', answer: 'whoever cuts your hair' },
+    { draw: 'a lumpy figure in a wrinkled suit with a crooked clip-on tie and an obvious toupee', answer: 'your boss' },
+    { draw: 'a person with crossed eyes, a snotty nose and crumbs all over their face, mouth hanging open', answer: 'the person you settled for' },
+    { draw: 'a person making a duckface selfie with wildly over-plucked eyebrows and too much makeup', answer: 'your LinkedIn photo' },
+    { draw: 'a droopy dead-eyed person with a deep receding hairline wearing a limp turtleneck', answer: 'your personality, if it had a face' },
+    { draw: 'a wild-haired person mid-sneeze with a triple chin and a big mustard stain', answer: 'your ex, finally being honest' },
+    { draw: 'a goofy person with jug ears, a gap tooth and a unibrow, giving a thumbs up', answer: "your dad's new girlfriend" },
+  ];
+  const PIC_REJECTS = ['No.', 'Not even close.', 'Are you even looking at it?', 'Wrong. Obviously.', 'Nope. Use your eyes.', 'Ha. No.', "That's not it, chief.", 'Incorrect, and a little sad.'];
+  const PIC_MAXGUESS = 1;   // one guess, then the insult - the joke lands after 1
+
+  // shuffled bag over the rounds (no repeats until exhausted), like hangman
+  let picBag = [], picBagLast = null;
+  function picNext() {
+    if (picBag.length === 0) {
+      picBag = shuffle(PIC_ROUNDS.slice());
+      if (picBag.length > 1 && picBag[picBag.length - 1] === picBagLast) {
+        const t = picBag[0]; picBag[0] = picBag[picBag.length - 1]; picBag[picBag.length - 1] = t;
+      }
+    }
+    picBagLast = picBag.pop();
+    return picBagLast;
+  }
+
+  function startPictionary() {
+    view = 'pic'; setBack(true);
+    body().innerHTML =
+      '<div class="gr-gamename">Pictionary</div>' +
+      '<div class="gr-score"></div>' +
+      '<div class="pic-canvas"></div>' +
+      '<div class="gr-status"></div>' +
+      '<div class="pic-answer"></div>' +
+      '<input class="pic-input" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="what is it?">' +
+      '<div class="pic-controls">' +
+        '<button class="gr-newbtn pic-guess">Guess</button>' +
+        '<button class="gr-newbtn pic-stand pic-new">New Drawing</button>' +
+      '</div>';
+    body().querySelector('.pic-new').addEventListener('click', picNewGame);
+    body().querySelector('.pic-guess').addEventListener('click', picSubmit);
+    body().querySelector('.pic-input').addEventListener('keyup', function (e) { if (e.key === 'Enter') picSubmit(); });
+    picNewGame();
+  }
+
+  function picNorm(s) { return (s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim(); }
+
+  async function picNewGame() {
+    const r = picNext();
+    const token = {};
+    st = { draw: r.draw, answer: r.answer, left: PIC_MAXGUESS, over: false, won: false,
+           loading: true, img: null, msg: '', rejects: shuffle(PIC_REJECTS.slice()), token: token };
+    picRender();
+    let name = null;
+    try {
+      const res = await fetch('/image', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt: st.draw + PIC_STYLE }),
+      });
+      const data = await res.json();
+      name = (data && data.res && data.data) ? data.data : null;
+    } catch (e) { name = null; }
+    if (!panel || view !== 'pic' || !st || st.token !== token) return;   // superseded by a new draw / navigation
+    st.loading = false;
+    st.img = name ? ('images/' + (String(name).indexOf('.') >= 0 ? name : name + '.png')) : null;
+    picRender();
+  }
+
+  function picSubmit() {
+    if (!st || st.over || st.loading) return;
+    const inp = body().querySelector('.pic-input');
+    const raw = inp ? inp.value.trim() : '';
+    if (!raw) return;
+    inp.value = '';
+    // bad faith: the only "right" answer is the scripted insult, which you'd never type
+    if (picNorm(raw) === picNorm(st.answer)) { st.over = true; st.won = true; score.you++; picRender(); return; }
+    st.left--;
+    if (st.left <= 0) { st.over = true; st.won = false; score.whack++; }
+    else { st.msg = st.rejects[(PIC_MAXGUESS - 1 - st.left) % st.rejects.length] + '  (' + st.left + ' left)'; }
+    picRender();
+  }
+
+  function picRender() {
+    if (!panel || view !== 'pic') return;
+    const canvas = body().querySelector('.pic-canvas');
+    if (st.loading) canvas.innerHTML = '<div class="pic-loading">WhackGPT is drawing…</div>';
+    else if (st.img) canvas.innerHTML = '<img class="pic-img" src="' + st.img + '" alt="a drawing">';
+    else canvas.innerHTML = '<div class="pic-loading">(WhackGPT smudged it. Hit New Drawing.)</div>';
+    body().querySelector('.gr-score').innerHTML =
+      '<span class="p1">You ' + score.you + '</span> – <span class="p2">' + score.whack + ' WhackGPT</span>';
+    const s = body().querySelector('.gr-status');
+    if (st.over) s.textContent = st.won ? 'You win.' : 'WhackGPT wins.';
+    else if (st.loading) s.textContent = '';
+    else s.textContent = st.msg || 'Guess what it is';
+    s.className = 'gr-status' + (st.over ? ' over' : '');
+    body().querySelector('.pic-answer').textContent = st.over ? ('It was: ' + st.answer + '.') : '';
+    const inp = body().querySelector('.pic-input');
+    const gbtn = body().querySelector('.pic-guess');
+    if (inp) { inp.disabled = st.over || st.loading; if (!st.over && !st.loading) inp.focus(); }
+    if (gbtn) gbtn.disabled = st.over || st.loading;
+  }
+
   function closeGameRoom() { if (panel) { panel.remove(); panel = null; st = null; busy = false; view = 'lobby'; } }
   window.openGameRoom = function () { if (!panel) build(); showLobby(); };
 
