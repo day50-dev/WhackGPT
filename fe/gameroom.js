@@ -21,6 +21,7 @@
     { id: 'blackjack', name: 'Blackjack', icon: '🂡', ready: true },
     { id: 'poker', name: 'Poker', icon: '🃏', ready: false },
     { id: 'connect4', name: 'Connect Four', icon: '🔴', ready: true },
+    { id: 'pictionary', name: 'Pictionary', icon: '🎨', ready: true },
   ];
 
   // ---- tic-tac-toe ----
@@ -75,6 +76,7 @@
     else if (id === 'blackjack') startBlackjack();
     else if (id === 'connect4') startConnect4();
     else if (id === 'hangman') startHangman();
+    else if (id === 'pictionary') startPictionary();
   }
 
   function startTtt() {
