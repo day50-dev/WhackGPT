@@ -798,7 +798,7 @@
   // loss). When WHACKGPT plays, the cup quietly slides toward its ball so it holes out
   // in a stroke or two. Fewest strokes wins the hole.
   const GL_W = 300, GL_H = 340, GL_PAD = 26, GL_MAXV = 8.5;
-  const GL_CORR = 26, GL_CUPR = 7, GL_BALLR = 4.5, GL_TREER = 9, GL_SANDR = 17;
+  const GL_CORR = 26, GL_CUPR = 7, GL_BALLR = 4.5, GL_TREER = 9, GL_SANDR = 17, GL_LAKER = 22;
   const GL_WINDDIRS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
   const GL_WINDVEC = { N: [0,-1], NE: [0.71,-0.71], E: [1,0], SE: [0.71,0.71], S: [0,1], SW: [-0.71,0.71], W: [-1,0], NW: [-0.71,-0.71] };
   const GL_LETTERS = {
@@ -833,6 +833,11 @@
   function glDistSeg(p, a, b) { const dx=b.x-a.x, dy=b.y-a.y, L=dx*dx+dy*dy||1; let t=((p.x-a.x)*dx+(p.y-a.y)*dy)/L; t=Math.max(0,Math.min(1,t)); return Math.hypot(p.x-(a.x+t*dx), p.y-(a.y+t*dy)); }
   function glDistPath(p) { let m = 1e9; for (let i = 0; i < st.path.length-1; i++) m = Math.min(m, glDistSeg(p, st.path[i], st.path[i+1])); return m; }
   function glPerp(path, i) { const a=path[Math.max(0,i-1)], b=path[Math.min(path.length-1,i+1)]; let tx=b.x-a.x, ty=b.y-a.y; const d=Math.hypot(tx,ty)||1; return { x:-ty/d, y:tx/d }; }
+  // irregular lake outline: a ring of lobe-scaled points, smoothed through midpoints
+  function glLakePts(lk, scale) { const N = lk.lobes.length, pts = []; for (let k = 0; k < N; k++) { const a = k/N*Math.PI*2, rr = lk.r*lk.lobes[k]*(scale||1); pts.push({ x: lk.x+Math.cos(a)*rr, y: lk.y+Math.sin(a)*rr }); } return pts; }
+  function glBlobPath(g, pts) { const N = pts.length; g.beginPath(); g.moveTo((pts[N-1].x+pts[0].x)/2, (pts[N-1].y+pts[0].y)/2); for (let i = 0; i < N; i++) { const cur = pts[i], nxt = pts[(i+1)%N]; g.quadraticCurveTo(cur.x, cur.y, (cur.x+nxt.x)/2, (cur.y+nxt.y)/2); } g.closePath(); }
+  function glInLake(lk, p) { const dx = p.x-lk.x, dy = p.y-lk.y, d = Math.hypot(dx, dy); if (d > lk.r*1.3) return false; let a = Math.atan2(dy, dx); if (a < 0) a += Math.PI*2; const N = lk.lobes.length, f = a/(Math.PI*2)*N, i0 = Math.floor(f)%N, t = f-Math.floor(f); return d < lk.r*(lk.lobes[i0]*(1-t) + lk.lobes[(i0+1)%N]*t); }
+
   function glFriction(p) {
     for (const s of st.sand) if (Math.hypot(p.x-s.x, p.y-s.y) < GL_SANDR) return 0.80;
     if (glDistPath(p) <= GL_CORR) return 0.975;
@@ -852,7 +857,7 @@
     const path = glSpline(ctrl, 16);
     const tee = { x: path[0].x, y: path[0].y }, hole = { x: path[path.length-1].x, y: path[path.length-1].y };
     const sand = [];
-    for (let k = 0; k < 2; k++) { const pt = path[Math.floor(path.length*(0.35+0.3*k+Math.random()*0.08))]; const per = glPerp(path, path.indexOf(pt)); const sg = Math.random()<0.5?-1:1; sand.push({ x: pt.x+per.x*GL_CORR*0.6*sg, y: pt.y+per.y*GL_CORR*0.6*sg }); }
+    if (key !== 'P') for (let k = 0; k < 2; k++) { const pt = path[Math.floor(path.length*(0.35+0.3*k+Math.random()*0.08))]; const per = glPerp(path, path.indexOf(pt)); const sg = Math.random()<0.5?-1:1; sand.push({ x: pt.x+per.x*GL_CORR*0.6*sg, y: pt.y+per.y*GL_CORR*0.6*sg }); }
     const trees = []; let tries = 0;
     while (trees.length < 4 && tries++ < 50) {
       const i = Math.floor(path.length*(0.2+0.6*Math.random())), pt = path[i], per = glPerp(path, i), sg = Math.random()<0.5?-1:1, off = GL_CORR+GL_TREER+2+Math.random()*8;
@@ -862,7 +867,13 @@
       trees.push({ x: tx, y: ty });
     }
     const blobs = (GL_BLOBS[key] || []).map(function (c) { return { x: GL_PAD+c[0]*(GL_W-2*GL_PAD), y: GL_PAD+c[1]*(GL_H-2*GL_PAD), r: c[2]*(GL_W-2*GL_PAD) }; });
-    return { path: path, tee: tee, hole: hole, sand: sand, trees: trees, blobs: blobs };
+    const lakes = [];
+    if (Math.random() < 0.6) {
+      const i = Math.floor(path.length*(0.4+0.2*Math.random())), pt = path[i], per = glPerp(path, i), sg = Math.random()<0.5?-1:1;
+      const lobes = []; for (let j = 0; j < 11; j++) lobes.push(0.68 + Math.random()*0.56);   // irregular, lake-like outline
+      lakes.push({ x: pt.x+per.x*GL_CORR*0.8*sg, y: pt.y+per.y*GL_CORR*0.8*sg, r: GL_LAKER, lobes: lobes });
+    }
+    return { path: path, tee: tee, hole: hole, sand: sand, trees: trees, blobs: blobs, lakes: lakes };
   }
 
   function startGolf() {
@@ -893,7 +904,7 @@
   function glStartWind() {
     if (st.windRaf) cancelAnimationFrame(st.windRaf);
     st.windActive = true; st.windParticles = [];
-    for (let i = 0; i < 9; i++) st.windParticles.push({ x: Math.random()*GL_W, y: Math.random()*GL_H });
+    for (let i = 0; i < 3; i++) st.windParticles.push({ x: Math.random()*GL_W, y: Math.random()*GL_H });
     st.windRaf = requestAnimationFrame(glWindTick);
   }
   function glWindTick() {
@@ -914,9 +925,9 @@
     const g = glGen();
     st = { phase: 'player', gen: (st && st.gen ? st.gen+1 : 1), raf: 0,
            path: g.path, tee: g.tee, holeOrig: { x: g.hole.x, y: g.hole.y }, hole: { x: g.hole.x, y: g.hole.y },
-           sand: g.sand, trees: g.trees, blobs: g.blobs, ball: { x: g.tee.x, y: g.tee.y }, vx: 0, vy: 0, moving: false,
+           sand: g.sand, trees: g.trees, blobs: g.blobs, lakes: g.lakes, ball: { x: g.tee.x, y: g.tee.y }, vx: 0, vy: 0, moving: false,
            strokes: 0, whackStrokes: 0, aiming: false, aimTo: null, wind: { x: 0, y: 0 }, bird: null,
-           ballGone: false, birdFlying: false, windLine: '', statusLine: '',
+           ballGone: false, birdFlying: false, forfeit: false, forfeitEnd: '', windLine: '', statusLine: '',
            windActive: false, windParticles: [], windDir: { x: 0, y: 0 }, windMph: 0, windRaf: 0 };
     glNewForecast(); glRender();
   }
@@ -943,6 +954,7 @@
         if (y > GL_H-GL_BALLR) { y = GL_H-GL_BALLR; st.vy = -st.vy*0.5; }
         for (const t of st.trees) { const dx=x-t.x, dy=y-t.y, d=Math.hypot(dx,dy)||1; if (d < GL_TREER+GL_BALLR) { x = t.x+dx/d*(GL_TREER+GL_BALLR); y = t.y+dy/d*(GL_TREER+GL_BALLR); st.vx *= 0.08; st.vy *= 0.08; } }
         st.ball = { x: x, y: y };
+        for (const lk of st.lakes) if (glInLake(lk, st.ball)) { st.moving = false; glRender(); resolve('water'); return; }
         const f = glFriction(st.ball); st.vx *= f; st.vy *= f;
         if (st.bird) {
           const bx=x-st.bird.x, by=y-st.bird.y, bd=Math.hypot(bx,by)||1;
@@ -978,7 +990,8 @@
     const out = await glShoot(vx, vy);
     st.bird = null;
     if (out === 'abort') return;
-    if (out === 'eaten') { st.phase = 'done'; st.windLine = ''; st.statusLine = 'Hungry bird swallows golf ball. Game over — you lose.'; score.whack++; glRender(); return; }
+    if (out === 'water') { st.ballGone = true; st.forfeit = true; st.forfeitEnd = 'Your ball went in the drink. WhackGPT takes the hole.'; st.windLine = ''; glStopWind(); st.statusLine = 'Splash! Ball in the drink. WhackGPT\'s turn…'; glRender(); await sleep(1100); glWhackTurn(); return; }
+    if (out === 'eaten') { st.forfeit = true; st.forfeitEnd = 'The bird got your ball. WhackGPT takes the hole.'; st.windLine = ''; glStopWind(); st.statusLine = 'Hungry bird swallows golf ball. WhackGPT\'s turn…'; glRender(); await sleep(1100); glWhackTurn(); return; }
     if (out === 'holed') { st.statusLine = ''; await sleep(450); glWhackTurn(); return; }
     glNewForecast(); glRender();
   }
@@ -996,7 +1009,7 @@
 
   async function glWhackTurn() {
     st.phase = 'whack'; st.ball = { x: st.tee.x, y: st.tee.y }; st.hole = { x: st.holeOrig.x, y: st.holeOrig.y };
-    st.whackStrokes = 0; st.wind = { x: 0, y: 0 }; st.bird = null; st.windLine = ''; glStopWind(); glRender();
+    st.whackStrokes = 0; st.wind = { x: 0, y: 0 }; st.bird = null; st.ballGone = false; st.birdFlying = false; st.windLine = ''; glStopWind(); glRender();
     for (let i = 0; i < 7; i++) {
       await sleep(520);
       if (!panel || view !== 'golf') return;
@@ -1013,7 +1026,9 @@
   }
 
   function glEndHole() {
-    st.phase = 'done'; const you = st.strokes, w = st.whackStrokes;
+    st.phase = 'done';
+    if (st.forfeit) { st.statusLine = st.forfeitEnd; score.whack++; st.windLine = ''; glRender(); return; }
+    const you = st.strokes, w = st.whackStrokes;
     if (you < w) { st.statusLine = 'You win the hole! ' + you + ' vs ' + w + '.'; score.you++; }
     else if (w < you) { st.statusLine = 'WhackGPT takes it. ' + w + ' vs ' + you + '.'; score.whack++; }
     else { st.statusLine = 'Tied — ' + you + ' each.'; }
@@ -1030,6 +1045,7 @@
     g.lineJoin = 'round'; g.lineCap = 'round';
     g.strokeStyle = '#4aa85e'; g.lineWidth = GL_CORR*2; g.beginPath(); g.moveTo(st.path[0].x, st.path[0].y); for (const p of st.path) g.lineTo(p.x, p.y); g.stroke();
     g.strokeStyle = '#58c06e'; g.lineWidth = GL_CORR*2-8; g.beginPath(); g.moveTo(st.path[0].x, st.path[0].y); for (const p of st.path) g.lineTo(p.x, p.y); g.stroke();
+    for (const lk of st.lakes) { g.fillStyle = '#2f7fd6'; glBlobPath(g, glLakePts(lk, 1)); g.fill(); g.fillStyle = '#4a97e6'; glBlobPath(g, glLakePts(lk, 0.76)); g.fill(); }
     for (const s of st.sand) { g.fillStyle = '#e6d18a'; g.beginPath(); g.arc(s.x, s.y, GL_SANDR, 0, 7); g.fill(); g.strokeStyle = '#cdbb73'; g.lineWidth = 1; g.stroke(); }
     g.fillStyle = '#d8f0dd'; g.fillRect(st.tee.x-3, st.tee.y-3, 6, 6);
     for (const t of st.trees) { g.fillStyle = '#1d4427'; g.beginPath(); g.arc(t.x, t.y, GL_TREER, 0, 7); g.fill(); g.fillStyle = '#143019'; g.beginPath(); g.arc(t.x-2, t.y-2, GL_TREER*0.5, 0, 7); g.fill(); }
