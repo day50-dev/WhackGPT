@@ -212,3 +212,11 @@
 .pic-input:disabled { opacity: .5; }
 .pic-controls { display: flex; gap: 10px; justify-content: center; }
 .pic-controls .gr-newbtn { padding: 9px 18px; }
+
+/* ---- golf ---- */
+.gl-wind { font-size: 12.5px; font-weight: 600; color: #f0c060; min-height: 16px; margin: 0 auto 6px; letter-spacing: .02em; }
+.gl-canvas {
+  display: block; margin: 0 auto 10px; max-width: 100%;
+  border-radius: 10px; border: 1px solid var(--border-color, #4d4d4f);
+  background: #2f6b3a; touch-action: none; cursor: crosshair;
+}
