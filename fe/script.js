@@ -1700,11 +1700,15 @@ function jacobMemSave(m) {
 function callRing(out, topic) {
   if (_call) return; // already ringing or on a call
   _call = { phase: 'ringing', out, topic: (topic || '').trim(), rec: null, ring: null, audio: null, heard: '', tokens: 0 };
-  // turns = 0, 1 or 2, decided now. 0: Fernando answers (the base case).
-  // Otherwise Jacob picks up and gets `turns` replies from you, then his
-  // last line puts you through and Fernando speaks right after him - always
-  // Jacob -> Fernando, never Jacob -> you -> Fernando.
-  const turns = Math.floor(Math.random() * 3);
+  // The intern ONLY picks up when YOU rang the company (out). When FERNANDO
+  // rang YOU (start_voice_call, out === false), he is the caller - he answers
+  // himself the instant you pick up, angry and dramatic, greeting already
+  // loaded. Never make him sit behind the intern on his own call.
+  // For your calls: turns = 0, 1 or 2. 0: Fernando answers. Otherwise Jacob
+  // picks up and gets `turns` replies from you, then his last line puts you
+  // through and Fernando speaks right after him - always Jacob -> Fernando,
+  // never Jacob -> you -> Fernando.
+  const turns = out ? Math.floor(Math.random() * 3) : 0;
   if (turns > 0) {
     internStart(_call, turns);
     // Fernando never hears Jacob's small talk, so his reply for the handoff

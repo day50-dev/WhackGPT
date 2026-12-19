@@ -455,7 +455,7 @@ _tools =  [{
             "properties": {
                 "greeting": {
                     "type": "string",
-                    "description": "What you'll say when they pick up (1-3 short spoken sentences). This is read aloud immediately when they answer, so they hear you speaking first instead of dead air. Highly recommended - always provide a greeting.",
+                    "description": "What you'll say the instant they pick up (1-3 short spoken sentences), read aloud immediately so they hear you first instead of dead air. YOU rang THEM, so come in hot: open angry, dramatic and theatrical, like you've been stewing and launch straight into it the moment they answer. Always provide a greeting.",
                 },
             },
             "required": [],
@@ -1139,7 +1139,7 @@ def _svg_ok(svg):
 # draw_diagram tool); this model (same gateway, different model string) writes
 # the actual SVG. It is asked for plain SVG text, not a tool call: handed a
 # tool, it sometimes "delivered" a placeholder like <viewBoxPlaceholder/>.
-DRAW_MODEL = os.environ.get("WHACK_DRAW_MODEL", "qwen3.8")
+DRAW_MODEL = os.environ.get("WHACK_DRAW_MODEL", "qwen4")
 DRAW_TIMEOUT = float(os.environ.get("WHACK_DRAW_TIMEOUT", "180"))
 DRAW_ATTEMPTS = 2
 DRAW_SYSTEM = (
