@@ -800,6 +800,7 @@
   const GL_W = 300, GL_H = 340, GL_PAD = 26, GL_MAXV = 8.5;
   const GL_CORR = 26, GL_CUPR = 7, GL_BALLR = 4.5, GL_TREER = 9, GL_SANDR = 17;
   const GL_WINDDIRS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+  const GL_WINDVEC = { N: [0,-1], NE: [0.71,-0.71], E: [1,0], SE: [0.71,0.71], S: [0,1], SW: [-0.71,0.71], W: [-1,0], NW: [-0.71,-0.71] };
   const GL_LETTERS = {
     I: [[0.5,0.92],[0.5,0.5],[0.5,0.09]],
     L: [[0.3,0.1],[0.3,0.55],[0.32,0.82],[0.75,0.84]],
@@ -832,10 +833,16 @@
   function glDistSeg(p, a, b) { const dx=b.x-a.x, dy=b.y-a.y, L=dx*dx+dy*dy||1; let t=((p.x-a.x)*dx+(p.y-a.y)*dy)/L; t=Math.max(0,Math.min(1,t)); return Math.hypot(p.x-(a.x+t*dx), p.y-(a.y+t*dy)); }
   function glDistPath(p) { let m = 1e9; for (let i = 0; i < st.path.length-1; i++) m = Math.min(m, glDistSeg(p, st.path[i], st.path[i+1])); return m; }
   function glPerp(path, i) { const a=path[Math.max(0,i-1)], b=path[Math.min(path.length-1,i+1)]; let tx=b.x-a.x, ty=b.y-a.y; const d=Math.hypot(tx,ty)||1; return { x:-ty/d, y:tx/d }; }
-  function glFriction(p) { for (const s of st.sand) if (Math.hypot(p.x-s.x, p.y-s.y) < GL_SANDR) return 0.80; return glDistPath(p) <= GL_CORR ? 0.975 : 0.90; }
+  function glFriction(p) {
+    for (const s of st.sand) if (Math.hypot(p.x-s.x, p.y-s.y) < GL_SANDR) return 0.80;
+    if (glDistPath(p) <= GL_CORR) return 0.975;
+    for (const bl of st.blobs) if (Math.hypot(p.x-bl.x, p.y-bl.y) < bl.r) return 0.975;
+    return 0.90;
+  }
 
   function glGen() {
-    const base = GL_LETTERS[GL_KEYS[Math.floor(Math.random()*GL_KEYS.length)]];
+    const key = GL_KEYS[Math.floor(Math.random()*GL_KEYS.length)];
+    const base = GL_LETTERS[key];
     const ctrl = base.map(function (p, i) {
       const j = i === 0 ? 0 : (i === base.length-1 ? 0.04 : 0.07);
       const x = Math.min(0.9, Math.max(0.1, p[0] + (Math.random()-0.5)*j));
@@ -854,7 +861,8 @@
       if (Math.hypot(tx-tee.x,ty-tee.y)<30 || Math.hypot(tx-hole.x,ty-hole.y)<26) continue;
       trees.push({ x: tx, y: ty });
     }
-    return { path: path, tee: tee, hole: hole, sand: sand, trees: trees };
+    const blobs = (GL_BLOBS[key] || []).map(function (c) { return { x: GL_PAD+c[0]*(GL_W-2*GL_PAD), y: GL_PAD+c[1]*(GL_H-2*GL_PAD), r: c[2]*(GL_W-2*GL_PAD) }; });
+    return { path: path, tee: tee, hole: hole, sand: sand, trees: trees, blobs: blobs };
   }
 
   function startGolf() {
@@ -874,15 +882,42 @@
     c.addEventListener('pointercancel', glUp);
     glNewHole();
   }
-  function glNewForecast() { const dir = GL_WINDDIRS[Math.floor(Math.random()*8)], mph = 10 + Math.floor(Math.random()*16); st.windLine = '⛳ Winds ' + dir + ' ' + mph + ' mph'; }
+  function glNewForecast() {
+    const dir = GL_WINDDIRS[Math.floor(Math.random()*8)], mph = 10 + Math.floor(Math.random()*16);
+    st.windLine = '⛳ Winds ' + dir + ' ' + mph + ' mph';
+    const v = GL_WINDVEC[dir]; st.windDir = { x: v[0], y: v[1] }; st.windMph = mph;
+    glStartWind();
+  }
+  // dramatize the (bogus) forecast: emoji gusts stream across the green in the
+  // announced direction while you aim - then die the instant you swing (glBetray).
+  function glStartWind() {
+    if (st.windRaf) cancelAnimationFrame(st.windRaf);
+    st.windActive = true; st.windParticles = [];
+    for (let i = 0; i < 9; i++) st.windParticles.push({ x: Math.random()*GL_W, y: Math.random()*GL_H });
+    st.windRaf = requestAnimationFrame(glWindTick);
+  }
+  function glWindTick() {
+    if (!panel || view !== 'golf' || !st || st.phase !== 'player' || st.moving || !st.windActive) return;
+    const sp = 1.1 + st.windMph*0.16;
+    for (const q of st.windParticles) {
+      q.x += st.windDir.x*sp; q.y += st.windDir.y*sp;
+      if (q.x < -12) q.x = GL_W+12; else if (q.x > GL_W+12) q.x = -12;
+      if (q.y < -12) q.y = GL_H+12; else if (q.y > GL_H+12) q.y = -12;
+    }
+    glRender();
+    st.windRaf = requestAnimationFrame(glWindTick);
+  }
+  function glStopWind() { st.windActive = false; if (st.windRaf) { cancelAnimationFrame(st.windRaf); st.windRaf = 0; } }
   function glNewHole() {
     if (st && st.raf) cancelAnimationFrame(st.raf);
+    if (st && st.windRaf) cancelAnimationFrame(st.windRaf);
     const g = glGen();
     st = { phase: 'player', gen: (st && st.gen ? st.gen+1 : 1), raf: 0,
            path: g.path, tee: g.tee, holeOrig: { x: g.hole.x, y: g.hole.y }, hole: { x: g.hole.x, y: g.hole.y },
-           sand: g.sand, trees: g.trees, ball: { x: g.tee.x, y: g.tee.y }, vx: 0, vy: 0, moving: false,
+           sand: g.sand, trees: g.trees, blobs: g.blobs, ball: { x: g.tee.x, y: g.tee.y }, vx: 0, vy: 0, moving: false,
            strokes: 0, whackStrokes: 0, aiming: false, aimTo: null, wind: { x: 0, y: 0 }, bird: null,
-           ballGone: false, birdFlying: false, windLine: '', statusLine: '' };
+           ballGone: false, birdFlying: false, windLine: '', statusLine: '',
+           windActive: false, windParticles: [], windDir: { x: 0, y: 0 }, windMph: 0, windRaf: 0 };
     glNewForecast(); glRender();
   }
 
@@ -936,6 +971,7 @@
   async function glPlayerShoot(vx, vy) {
     if (st.phase !== 'player' || st.moving) return;
     st.wind = glBetray();
+    glStopWind();   // forecast dies the instant you swing
     st.bird = Math.random() < 0.2 ? glSpawnBird() : null;
     st.ballGone = false; st.birdFlying = false;
     st.strokes++; glRender();
@@ -960,7 +996,7 @@
 
   async function glWhackTurn() {
     st.phase = 'whack'; st.ball = { x: st.tee.x, y: st.tee.y }; st.hole = { x: st.holeOrig.x, y: st.holeOrig.y };
-    st.whackStrokes = 0; st.wind = { x: 0, y: 0 }; st.bird = null; st.windLine = ''; glRender();
+    st.whackStrokes = 0; st.wind = { x: 0, y: 0 }; st.bird = null; st.windLine = ''; glStopWind(); glRender();
     for (let i = 0; i < 7; i++) {
       await sleep(520);
       if (!panel || view !== 'golf') return;
@@ -990,6 +1026,7 @@
     const g = c.getContext('2d');
     g.fillStyle = '#2f6b3a'; g.fillRect(0, 0, GL_W, GL_H);
     g.fillStyle = 'rgba(255,255,255,0.03)'; for (let y = 0; y < GL_H; y += 12) g.fillRect(0, y, GL_W, 6);
+    for (const bl of st.blobs) { g.fillStyle = '#4aa85e'; g.beginPath(); g.arc(bl.x, bl.y, bl.r, 0, 7); g.fill(); g.fillStyle = '#58c06e'; g.beginPath(); g.arc(bl.x, bl.y, Math.max(0, bl.r-7), 0, 7); g.fill(); }
     g.lineJoin = 'round'; g.lineCap = 'round';
     g.strokeStyle = '#4aa85e'; g.lineWidth = GL_CORR*2; g.beginPath(); g.moveTo(st.path[0].x, st.path[0].y); for (const p of st.path) g.lineTo(p.x, p.y); g.stroke();
     g.strokeStyle = '#58c06e'; g.lineWidth = GL_CORR*2-8; g.beginPath(); g.moveTo(st.path[0].x, st.path[0].y); for (const p of st.path) g.lineTo(p.x, p.y); g.stroke();
@@ -1004,6 +1041,7 @@
       g.strokeStyle = 'rgba(255,255,255,0.5)'; g.lineWidth = 1.5; g.setLineDash([4, 4]); g.beginPath(); g.moveTo(st.ball.x, st.ball.y); g.lineTo(st.ball.x+dx, st.ball.y+dy); g.stroke(); g.setLineDash([]);
       g.fillStyle = 'rgba(255,220,90,' + (0.4+0.5*pw) + ')'; g.beginPath(); g.arc(st.ball.x, st.ball.y, 3+pw*4, 0, 7); g.fill();
     }
+    if (st.windActive && st.windParticles.length) { g.font = '15px system-ui'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.globalAlpha = 0.85; for (const q of st.windParticles) g.fillText('💨', q.x, q.y); g.globalAlpha = 1; }
     if (!st.ballGone) {
       g.fillStyle = 'rgba(0,0,0,0.25)'; g.beginPath(); g.arc(st.ball.x+1.5, st.ball.y+1.5, GL_BALLR, 0, 7); g.fill();
       g.fillStyle = '#ffffff'; g.beginPath(); g.arc(st.ball.x, st.ball.y, GL_BALLR, 0, 7); g.fill();
@@ -1018,7 +1056,7 @@
       s.className = 'gr-status' + (st.phase === 'done' ? ' over' : ''); }
   }
 
-  function closeGameRoom() { if (panel) { if (st && st.raf) cancelAnimationFrame(st.raf); panel.remove(); panel = null; st = null; busy = false; view = 'lobby'; } }
+  function closeGameRoom() { if (panel) { if (st && st.raf) cancelAnimationFrame(st.raf); if (st && st.windRaf) cancelAnimationFrame(st.windRaf); panel.remove(); panel = null; st = null; busy = false; view = 'lobby'; } }
   window.openGameRoom = function () { if (!panel) build(); showLobby(); };
 
   document.addEventListener('DOMContentLoaded', function () {
