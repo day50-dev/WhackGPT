@@ -803,7 +803,7 @@
   // loss). When WHACKGPT plays, the cup quietly slides toward its ball so it holes out
   // in a stroke or two. Fewest strokes wins the hole.
   const GL_W = 300, GL_H = 340, GL_PAD = 26, GL_MAXV = 8.5;
-  const GL_CORR = 26, GL_CUPR = 7, GL_BALLR = 4.5, GL_TREER = 9, GL_SANDR = 17, GL_LAKER = 22;
+  const GL_CORR = 26, GL_CUPR = 7, GL_BALLR = 4.5, GL_TREER = 9, GL_SANDR = 17, GL_LAKER = 22, GL_MINER = 6;
   const GL_WINDDIRS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
   const GL_WINDVEC = { N: [0,-1], NE: [0.71,-0.71], E: [1,0], SE: [0.71,0.71], S: [0,1], SW: [-0.71,0.71], W: [-1,0], NW: [-0.71,-0.71] };
   const GL_LETTERS = {
@@ -898,11 +898,33 @@
     const wantMonsoon = Math.random() < 0.13;   // flooded hole: tripled lakes + smaller ones, rain clouds
     if (wantMonsoon) { tryLake(GL_LAKER*3); tryLake(GL_LAKER*3); for (let k = 0; k < 4; k++) tryLake(GL_LAKER*0.85); }
     else if (Math.random() < 0.6) tryLake(GL_LAKER);
+    // land mines: scattered in the ROUGH only (off the fairway corridor), so staying
+    // on the green is safe and straying detonates your ball. Visible, like every other
+    // hazard. Placed clear of the tee, cup, trees, sand, lakes and each other.
+    const mines = []; let mtries = 0;
+    const nMines = Math.random() < 0.65 ? 2 + Math.floor(Math.random()*3) : 0;
+    while (mines.length < nMines && mtries++ < 80) {
+      const i = Math.floor(path.length*(0.15+0.7*Math.random())), pt = path[i], per = glPerp(path, i), sg = Math.random()<0.5?-1:1;
+      const off = GL_CORR + 6 + Math.random()*28;                       // beyond the fairway edge, out in the rough
+      const mx = pt.x+per.x*off*sg, my = pt.y+per.y*off*sg;
+      if (mx < GL_MINER+2 || mx > GL_W-GL_MINER-2 || my < GL_MINER+2 || my > GL_H-GL_MINER-2) continue;
+      if (Math.hypot(mx-tee.x, my-tee.y) < 28 || Math.hypot(mx-hole.x, my-hole.y) < 24) continue;
+      let bad = false;
+      for (const t of trees) if (Math.hypot(mx-t.x, my-t.y) < GL_TREER+GL_MINER+2) { bad = true; break; }
+      if (bad) continue;
+      for (const s of sand) if (Math.hypot(mx-s.x, my-s.y) < GL_SANDR+GL_MINER+2) { bad = true; break; }
+      if (bad) continue;
+      for (const L of pend) if (Math.hypot(mx-L.x, my-L.y) < L.r*1.25+GL_MINER+2) { bad = true; break; }
+      if (bad) continue;
+      for (const m of mines) if (Math.hypot(mx-m.x, my-m.y) < GL_MINER*3) { bad = true; break; }
+      if (bad) continue;
+      mines.push({ x: mx, y: my });
+    }
     const monsoon = wantMonsoon && pend.length >= 2;   // the gag only lands if it actually floods
     // monsoon: lakes are HIDDEN until your first stroke, then flood in while the ball
     // is rolling (looks like a normal course, then all this water appears). normal
     // holes show their lake from the start.
-    return { path: path, tee: tee, hole: hole, sand: sand, trees: trees, blobs: blobs,
+    return { path: path, tee: tee, hole: hole, sand: sand, trees: trees, blobs: blobs, mines: mines,
              lakes: monsoon ? [] : pend, pendingLakes: monsoon ? pend : [], monsoon: monsoon };
   }
 
@@ -956,9 +978,9 @@
     const g = glGen();
     st = { phase: 'player', gen: (st && st.gen ? st.gen+1 : 1), raf: 0,
            path: g.path, tee: g.tee, holeOrig: { x: g.hole.x, y: g.hole.y }, hole: { x: g.hole.x, y: g.hole.y },
-           sand: g.sand, trees: g.trees, blobs: g.blobs, lakes: g.lakes, pendingLakes: g.pendingLakes, monsoon: g.monsoon, flooded: false, floodArmed: false, ball: { x: g.tee.x, y: g.tee.y }, vx: 0, vy: 0, moving: false,
+           sand: g.sand, trees: g.trees, blobs: g.blobs, mines: g.mines, boom: null, lakes: g.lakes, pendingLakes: g.pendingLakes, monsoon: g.monsoon, flooded: false, floodArmed: false, ball: { x: g.tee.x, y: g.tee.y }, vx: 0, vy: 0, moving: false,
            strokes: 0, whackStrokes: 0, aiming: false, aimTo: null, wind: { x: 0, y: 0 }, intruder: null,
-           ballGone: false, intruderFlying: false, cars: [], forfeit: false, forfeitEnd: '', windLine: '', statusLine: '',
+           ballGone: false, intruderFlying: false, cars: [], forfeit: false, forfeitEnd: '', windLine: '', statusLine: '', banner: null, bannerUntil: 0,
            windActive: false, windParticles: [], windDir: { x: 0, y: 0 }, windMph: 0, windRaf: 0 };
     glNewForecast(); glRender();
   }
@@ -970,15 +992,28 @@
 
   // forecast says one thing; the swing reveals another (weighted dice against you)
   function glBetray() { if (Math.random() < 0.72) { st.windLine = '⛳ Winds have stopped.'; return { x: 0, y: 0 }; } const a = Math.random()*Math.PI*2; st.windLine = '⛳ Sudden gust!'; return { x: Math.cos(a)*0.012, y: Math.sin(a)*0.012 }; }
+  // transient event notice drawn in the CENTER of the canvas (the status line above
+  // is too easy to miss). Split on ' - ' renders as a two-line banner.
+  function glBanner(text, ms) { ms = ms || 1600; st.banner = text; st.bannerUntil = Date.now() + ms; const gen = st.gen; setTimeout(function () { if (st && st.gen === gen && st.banner === text) { st.banner = null; glRender(); } }, ms + 40); }
+  function glRoundRect(g, x, y, w, h, r) { g.beginPath(); g.moveTo(x+r, y); g.arcTo(x+w, y, x+w, y+h, r); g.arcTo(x+w, y+h, x, y+h, r); g.arcTo(x, y+h, x, y, r); g.arcTo(x, y, x+w, y, r); g.closePath(); }
   // mid-flight intruders that ruin your shot. 'eat' = the bird takes the ball and
   // flies off; 'block' = a vehicle drives in and parks ON the ball (you forfeit).
+  // a different deadpan line every time the bird strikes (user wanted variety)
+  const GL_BIRD_LINES = [
+    'In WhackGPT, birdie get YOU!',
+    'DO NOT FEED THE WILDLIFE',
+    'Ball lands in wrong hole',
+    'Hungry bird swallows your ball!',
+    'The bird claims your ball!',
+    'Nature: 1. You: 0.',
+  ];
   const GL_INTRUDERS = {
-    bird:       { emoji: '🐦', size: 30, speed: 5.6, mode: 'eat',
+    bird:       { emoji: '🐦', size: 30, speed: 5.6, mode: 'eat', lines: GL_BIRD_LINES,
                   turn: 'Hungry bird swallows golf ball. WhackGPT\'s turn…', end: 'The bird got your ball. WhackGPT takes the hole.' },
     police:     { emoji: '🚓', size: 26, speed: 6.1, mode: 'block', fleet: 1,
-                  announce: '🚓 Crime investigation — play around it' },
+                  announce: '🚓 Crime investigation - play around it' },
     spectators: { emoji: '🚗', size: 26, speed: 6.1, mode: 'block', fleet: 3,
-                  announce: '🚗 Spectators have arrived — play around them' },
+                  announce: '🚗 Spectators have arrived - play around them' },
   };
   // spawn just off to one side of the ball (mostly horizontal) so it swoops/drives
   // ACROSS the green and reaches the ball mid-flight, not from a whole canvas away
@@ -993,7 +1028,7 @@
       const step = function () {
         if (!panel || view !== 'golf' || st.gen !== gen) { resolve('abort'); return; }
         frames++;
-        if (st.floodArmed && frames >= 16) { st.floodArmed = false; st.lakes = st.pendingLakes; st.flooded = true; }   // the monsoon arrives mid-flight
+        if (st.floodArmed && frames >= 16) { st.floodArmed = false; st.lakes = st.pendingLakes; st.flooded = true; glBanner('🌧️ MONSOON - flash flood!', 1800); }   // the monsoon arrives mid-flight
         st.vx += st.wind.x; st.vy += st.wind.y;
         let x = st.ball.x + st.vx, y = st.ball.y + st.vy;
         if (x < GL_BALLR) { x = GL_BALLR; st.vx = -st.vx*0.5; }
@@ -1004,6 +1039,7 @@
         for (const c of st.cars) { const dx=x-c.x, dy=y-c.y, d=Math.hypot(dx,dy)||1; if (d < c.r+GL_BALLR) { x = c.x+dx/d*(c.r+GL_BALLR); y = c.y+dy/d*(c.r+GL_BALLR); st.vx *= 0.25; st.vy *= 0.25; } }
         st.ball = { x: x, y: y };
         for (const lk of st.lakes) if (glInLake(lk, st.ball)) { st.moving = false; glRender(); resolve('water'); return; }
+        if (st.phase === 'player') for (const m of st.mines) if (Math.hypot(st.ball.x-m.x, st.ball.y-m.y) < GL_MINER+GL_BALLR) { st.ballGone = true; st.boom = { x: st.ball.x, y: st.ball.y }; st.moving = false; glRender(); resolve('mine'); return; }
         const f = glFriction(st.ball); st.vx *= f; st.vy *= f;
         if (st.intruder) {
           const iv = st.intruder, bx=x-iv.x, by=y-iv.y, bd=Math.hypot(bx,by)||1;
@@ -1047,11 +1083,12 @@
     if (st.monsoon && !st.flooded && st.strokes === 0) st.floodArmed = true;   // first stroke: the sky opens up mid-shot
     st.strokes++; glRender();
     const out = await glShoot(vx, vy);
-    if (st.floodArmed) { st.floodArmed = false; st.lakes = st.pendingLakes; st.flooded = true; glRender(); }   // fallback if the shot ended too fast
+    if (st.floodArmed) { st.floodArmed = false; st.lakes = st.pendingLakes; st.flooded = true; glBanner('🌧️ MONSOON - flash flood!', 1800); glRender(); }   // fallback if the shot ended too fast
     if (out === 'abort') return;
-    if (out === 'water') { st.ballGone = true; st.forfeit = true; st.forfeitEnd = 'Your ball went in the drink. WhackGPT takes the hole.'; st.windLine = ''; glStopWind(); st.statusLine = 'Splash! Ball in the drink. WhackGPT\'s turn…'; glRender(); await sleep(1100); glWhackTurn(); return; }
-    if (out === 'eaten') { const cfg = GL_INTRUDERS[st.intruder.kind]; st.forfeit = true; st.forfeitEnd = cfg.end; st.windLine = ''; glStopWind(); st.statusLine = cfg.turn; glRender(); await sleep(1100); glWhackTurn(); return; }
-    if (out === 'parked') { const cfg = GL_INTRUDERS[st.intruder.kind]; st.intruder = null; st.windLine = cfg.announce; glRender(); await sleep(1300); glNewForecast(); glRender(); return; }   // cars stay as obstacles; keep playing around them
+    if (out === 'water') { st.ballGone = true; st.forfeit = true; st.forfeitEnd = 'Your ball went in the drink. WhackGPT takes the hole.'; st.windLine = ''; glStopWind(); glBanner('💦 Splash! In the drink.', 1600); st.statusLine = 'Splash! Ball in the drink. WhackGPT\'s turn…'; glRender(); await sleep(1500); glWhackTurn(); return; }
+    if (out === 'mine') { st.forfeit = true; st.forfeitEnd = 'Your ball hit a land mine. WhackGPT takes the hole.'; st.windLine = ''; glStopWind(); glBanner('💥 LAND MINE!', 1600); st.statusLine = 'Land mine! WhackGPT\'s turn…'; glRender(); await sleep(1500); glWhackTurn(); return; }
+    if (out === 'eaten') { const cfg = GL_INTRUDERS[st.intruder.kind]; const line = cfg.lines ? cfg.lines[Math.floor(Math.random()*cfg.lines.length)] : cfg.turn; st.forfeit = true; st.forfeitEnd = cfg.end; st.windLine = ''; glStopWind(); glBanner('🐦 ' + line, 1800); st.statusLine = line; glRender(); await sleep(1700); glWhackTurn(); return; }
+    if (out === 'parked') { const cfg = GL_INTRUDERS[st.intruder.kind]; st.intruder = null; st.windLine = ''; glBanner(cfg.announce, 1800); glRender(); await sleep(1800); glNewForecast(); glRender(); return; }   // cars stay as obstacles; keep playing around them
     if (out === 'holed') { st.statusLine = ''; await sleep(450); glWhackTurn(); return; }
     st.intruder = null;   // one that never reached the ball just leaves
     glNewForecast(); glRender();
@@ -1070,7 +1107,7 @@
 
   async function glWhackTurn() {
     st.phase = 'whack'; st.ball = { x: st.tee.x, y: st.tee.y }; st.hole = { x: st.holeOrig.x, y: st.holeOrig.y };
-    st.whackStrokes = 0; st.wind = { x: 0, y: 0 }; st.intruder = null; st.ballGone = false; st.intruderFlying = false; st.cars = []; st.windLine = ''; glStopWind(); glRender();
+    st.whackStrokes = 0; st.wind = { x: 0, y: 0 }; st.intruder = null; st.ballGone = false; st.boom = null; st.intruderFlying = false; st.cars = []; st.windLine = ''; st.banner = null; glStopWind(); glRender();
     for (let i = 0; i < 10; i++) {
       await sleep(520);
       if (!panel || view !== 'golf') return;
@@ -1113,6 +1150,13 @@
     for (const s of st.sand) { g.fillStyle = '#e6d18a'; g.beginPath(); g.arc(s.x, s.y, GL_SANDR, 0, 7); g.fill(); g.strokeStyle = '#cdbb73'; g.lineWidth = 1; g.stroke(); }
     g.fillStyle = '#d8f0dd'; g.fillRect(st.tee.x-3, st.tee.y-3, 6, 6);
     for (const t of st.trees) { g.fillStyle = '#1d4427'; g.beginPath(); g.arc(t.x, t.y, GL_TREER, 0, 7); g.fill(); g.fillStyle = '#143019'; g.beginPath(); g.arc(t.x-2, t.y-2, GL_TREER*0.5, 0, 7); g.fill(); }
+    for (const m of st.mines) {   // naval-style mine: dark ball with spikes and a red detonator
+      g.strokeStyle = '#111'; g.lineWidth = 2;
+      for (let a = 0; a < 8; a++) { const ang = a/8*Math.PI*2; g.beginPath(); g.moveTo(m.x+Math.cos(ang)*GL_MINER, m.y+Math.sin(ang)*GL_MINER); g.lineTo(m.x+Math.cos(ang)*(GL_MINER+4), m.y+Math.sin(ang)*(GL_MINER+4)); g.stroke(); }
+      g.fillStyle = '#242424'; g.beginPath(); g.arc(m.x, m.y, GL_MINER, 0, 7); g.fill();
+      g.fillStyle = '#4a4a4a'; g.beginPath(); g.arc(m.x-1.6, m.y-1.6, GL_MINER*0.45, 0, 7); g.fill();
+      g.fillStyle = '#e23b4e'; g.beginPath(); g.arc(m.x+1.8, m.y-1.8, 1.6, 0, 7); g.fill();
+    }
     g.fillStyle = '#14110e'; g.beginPath(); g.arc(st.hole.x, st.hole.y, GL_CUPR, 0, 7); g.fill();
     g.strokeStyle = '#e8e8e8'; g.lineWidth = 1.5; g.beginPath(); g.moveTo(st.hole.x, st.hole.y); g.lineTo(st.hole.x, st.hole.y-16); g.stroke();
     g.fillStyle = '#e23b4e'; g.beginPath(); g.moveTo(st.hole.x, st.hole.y-16); g.lineTo(st.hole.x+10, st.hole.y-12); g.lineTo(st.hole.x, st.hole.y-8); g.fill();
@@ -1128,6 +1172,19 @@
     }
     for (const c of st.cars) { g.font = '24px system-ui'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(c.emoji, c.x, c.y); }   // parked obstacles, whole hole
     if (st.intruder && (st.moving || st.intruderFlying)) { g.font = st.intruder.size + 'px system-ui'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(st.intruder.emoji, st.intruder.x, st.intruder.y); }
+    if (st.boom) { g.font = '34px system-ui'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('💥', st.boom.x, st.boom.y); }
+    if (st.banner && Date.now() < st.bannerUntil) {   // center-of-canvas event notice (status line is too easy to miss)
+      const parts = st.banner.split(' - '), two = parts.length > 1;
+      g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.font = 'bold 16px system-ui'; let tw = 0; for (const ln of parts) tw = Math.max(tw, g.measureText(ln).width);
+      if (!two && tw > GL_W-40) { g.font = 'bold 13px system-ui'; tw = g.measureText(parts[0]).width; }   // shrink a long one-liner so it never clips
+      const bw = Math.min(GL_W-14, tw+34), bh = two ? 56 : 38, cx = GL_W/2, cy = GL_H/2;
+      g.fillStyle = 'rgba(12,12,12,0.82)'; glRoundRect(g, cx-bw/2, cy-bh/2, bw, bh, 10); g.fill();
+      g.strokeStyle = 'rgba(255,255,255,0.3)'; g.lineWidth = 1.5; g.stroke();
+      g.fillStyle = '#ffffff';
+      if (two) { g.fillText(parts[0], cx, cy-10); g.font = '13px system-ui'; g.fillStyle = 'rgba(255,255,255,0.88)'; g.fillText(parts[1], cx, cy+12); }
+      else g.fillText(parts[0], cx, cy);
+    }
     body().querySelector('.gr-score').innerHTML = '<span class="p1">You ' + score.you + '</span> – <span class="p2">' + score.whack + ' WhackGPT</span>';
     const w = body().querySelector('.gl-wind'); if (w) w.textContent = st.windLine || '';
     const s = body().querySelector('.gr-status');
