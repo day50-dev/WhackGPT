@@ -584,6 +584,8 @@ async function init() {
   });
 
   messageInput.addEventListener("input", updateCommandPopup);
+  messageInput.addEventListener("input", updateTrainingCounter);
+  updateTrainingCounter();
   messageInput.addEventListener("keydown", (e) => {
     if (e.key === "Escape") hideCommandPopup();
   });
@@ -923,6 +925,9 @@ function renderMessages(messages, doClear) {
         loc.title = 'We can see where you are';
         footer.appendChild(loc);
       }
+      if (typeof msg.content === 'string' && msg.content.trim()) {
+        footer.appendChild(tokenLabel(msg.content, true));
+      }
 
       footer.appendChild(btnGroup);
       messageEl.appendChild(footer);
@@ -933,6 +938,7 @@ function renderMessages(messages, doClear) {
     // message and a live reply get the identical bar.
     if (msg.role === 'assistant' && typeof msg.content === 'string' && msg.content.trim()) {
       attachSpeak(content, msg.content);  // read-aloud lives in the "more" chip
+      messageEl.appendChild(tokenLabel(msg.content, false));  // emit token count
     }
 
     // Persisted references (from a page refresh / history load): show the
@@ -962,6 +968,7 @@ function renderMessages(messages, doClear) {
   // One rule for the whole chat: the most recent assistant bar is expanded,
   // everything before it is collapsed to the "more" row.
   settleBottomBars();
+  updateTrainingCounter();
 
   messagesContainer.scrollTop = messagesContainer.scrollHeight;
 }
@@ -2467,6 +2474,45 @@ function fetchGeo(uid) {
     .catch(() => {});
 }
 
+// --- "Training tokens": every word you type is quietly tallied as data being
+// harvested off you (part of the creep factor). Client-side estimate, ~4 chars
+// per token - close enough for a gag, and it only ever climbs.
+function estimateTokens(text) {
+  if (!text) return 0;
+  const n = text.trim().length;
+  return n ? Math.max(1, Math.round(n / 4)) : 0;
+}
+
+// A small muted token tag for a message. training=true -> "+N training tokens"
+// on what YOU said; training=false -> "~N tokens" on what WhackGPT emitted.
+function tokenLabel(text, training) {
+  const n = estimateTokens(text);
+  const el = document.createElement('span');
+  el.className = 'msg-tokens' + (training ? ' training' : '');
+  el.innerHTML = '<i class="fas ' + (training ? 'fa-database' : 'fa-hashtag') + '"></i> '
+    + (training ? '+' + n.toLocaleString() + ' training tokens' : '~' + n.toLocaleString() + ' tokens');
+  if (training) el.title = 'Added to your training data';
+  return el;
+}
+
+// The running total shown by the input: everything you have typed this
+// conversation, plus the draft you are typing right now (so it climbs live).
+function estimateUserTokensTotal() {
+  let sum = 0;
+  document.querySelectorAll('.message-user .message-content').forEach((el) => {
+    sum += estimateTokens(el.textContent || '');
+  });
+  return sum;
+}
+function updateTrainingCounter() {
+  const el = document.getElementById('trainingCounter');
+  if (!el) return;
+  const total = estimateUserTokensTotal() + estimateTokens(messageInput ? messageInput.value : '');
+  el.innerHTML = total
+    ? '<i class="fas fa-database"></i> ' + total.toLocaleString() + ' training tokens harvested'
+    : '';  // nothing harvested yet - stay hidden (.training-counter:empty)
+}
+
 function set_context(what) {
   _uid = what;
   window.location.hash = _uid;
@@ -2942,6 +2988,7 @@ async function sendMessage(regenText, isRegen, isEdit, originalText, opts) {
         showScoring(contentEl);
         showReferences(contentEl);
       }
+      assistantMsgEl.appendChild(tokenLabel(partialContent, false));  // emit token count
       // This reply is now the most recent: its bar is expanded, every
       // previous bar is collapsed (same rule as history load).
       settleBottomBars();

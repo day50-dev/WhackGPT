@@ -3345,19 +3345,6 @@ async def chat(data: dict, request: Request):
     # On the first message we see the HTTP request, so resolve the caller's
     # location and bake it into the session's system prompt (the creep factor).
     loc = client_location(request) if isFirst else None
-    if isFirst:  # TEMP diagnostic: what IP chain does the app actually receive through Apache?
-        try:
-            rds.setex("whack:ipdebug", 3600, json.dumps({
-                "cf-connecting-ip": request.headers.get("cf-connecting-ip"),
-                "x-forwarded-for": request.headers.get("x-forwarded-for"),
-                "x-real-ip": request.headers.get("x-real-ip"),
-                "forwarded": request.headers.get("forwarded"),
-                "peer": request.client.host if request.client else None,
-                "chosen_ip": _client_ip(request),
-                "resolved": loc,
-            }))
-        except Exception:
-            pass
     uid = data.get("uid") or initialize_session(data["context"], _model, loc)
     nextLine = None
     tool_cmd = None

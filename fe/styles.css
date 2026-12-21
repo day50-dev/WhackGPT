@@ -648,6 +648,44 @@ table {
   opacity: 0.8;
 }
 
+/* Per-message token tallies. On a user message, "+N training tokens" (your words
+   being harvested); on a reply, "~N tokens" (what WhackGPT emitted). */
+.msg-tokens {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  color: var(--text-secondary);
+  opacity: 0.55;
+  font-size: 0.68rem;
+  white-space: nowrap;
+  cursor: default;
+  user-select: none;
+}
+.msg-tokens.training {
+  opacity: 0.68;
+}
+.message-assistant .msg-tokens {
+  display: flex;
+  justify-content: flex-start;
+  padding: 0.1rem 0.25rem 0;
+}
+
+/* The running "harvested" total lives in the share bar, in the "everything is a
+   lie" slot (it also carries .sb-lie for the centered placement): as you type,
+   the lie gives way to the count climbing. */
+.training-counter {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-style: normal;
+  white-space: nowrap;
+  user-select: none;
+  font-variant-numeric: tabular-nums;
+}
+.training-counter:empty {
+  display: none;
+}
+
 .message-content {
   flex: 1;
   min-width: 0; /* allow the flex item to shrink so wide images don't blow out the column */
