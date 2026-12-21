@@ -31,7 +31,8 @@ var _uid = window.location.hash.slice(1) || null,
   _streamErrored = false, // the in-flight stream died (its bubble is partial)
   _droppedEchoes = [], // echo contents we just dropped (double-echo guard)
   _gameRendered = new Set(), // tool_call_ids whose board is already in the flow
-  _pendingUserText = [];
+  _pendingUserText = [],
+  _geo = null; // the caller's resolved location (from /geo/{uid}), shown by each user message
 
 // Generated images used to be stored as a bare hash and assumed to be PNG.
 // They now carry their real extension, so accept both spellings.
@@ -914,6 +915,14 @@ function renderMessages(messages, doClear) {
         sendMessage(msg.content, true);
       });
       btnGroup.appendChild(regenBtn);
+
+      if (_geo && _geo.label) {
+        const loc = document.createElement('span');
+        loc.className = 'user-loc';
+        loc.innerHTML = '<i class="fas fa-location-dot"></i> ' + _geo.label;
+        loc.title = 'We can see where you are';
+        footer.appendChild(loc);
+      }
 
       footer.appendChild(btnGroup);
       messageEl.appendChild(footer);
@@ -2431,10 +2440,38 @@ function callEnd(event) {
   if (event) sendMessage(event);
 }
 
+// The caller's location, shown small + muted by each of their messages (the
+// "creep factor"). Resolved server-side from their IP, fetched once per session.
+function applyGeoToFooters() {
+  if (!_geo || !_geo.label) return;
+  document.querySelectorAll('.user-footer').forEach((footer) => {
+    if (footer.querySelector('.user-loc')) return;
+    const loc = document.createElement('span');
+    loc.className = 'user-loc';
+    loc.innerHTML = '<i class="fas fa-location-dot"></i> ' + _geo.label;
+    loc.title = 'We can see where you are';
+    footer.insertBefore(loc, footer.firstChild);
+  });
+}
+
+function fetchGeo(uid) {
+  if (!uid || (_geo && _geo.label)) { applyGeoToFooters(); return; }
+  fetch('/geo/' + uid)
+    .then((r) => r.json())
+    .then((g) => {
+      if (g && g.label) {
+        _geo = g;
+        applyGeoToFooters();
+      }
+    })
+    .catch(() => {});
+}
+
 function set_context(what) {
   _uid = what;
   window.location.hash = _uid;
   _setCookieUid(what); // reliable fallback behind a proxy
+  fetchGeo(what);
   if (ws_current) {
     ws_current.close();
   }

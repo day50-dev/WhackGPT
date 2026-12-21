@@ -630,6 +630,24 @@ table {
   padding: 0 0.25rem;
 }
 
+/* The caller's location, next to the pencil: small, muted, always visible -
+   WhackGPT quietly letting on that it can see where you are. */
+.user-loc {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  color: var(--text-secondary);
+  opacity: 0.65;
+  font-size: 0.7rem;
+  white-space: nowrap;
+  cursor: default;
+  user-select: none;
+}
+.user-loc .fa-location-dot {
+  font-size: 0.65rem;
+  opacity: 0.8;
+}
+
 .message-content {
   flex: 1;
   min-width: 0; /* allow the flex item to shrink so wide images don't blow out the column */
