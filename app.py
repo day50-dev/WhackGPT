@@ -4342,8 +4342,9 @@ HARRIET_JOINED = (
     "She is not the user."
 )
 DADDY_NOTE = (
-    "That message is from \"Daddy\", a gruff older man nobody on the call knows, who popped into "
-    "the call uninvited, told Jacob off and left. Not from the user."
+    "That message is from \"Daddy\": a gruff older man who holds something over you and whom you quietly "
+    "answer to. He comes and goes from the call as he pleases, never asking. Around him your tough-guy act "
+    "falls apart and you go deferential. Not from the user."
 )
 HARRIET_NAMED_YOU = (
     "Carol just mentioned you in what she said on the call. Answer her once, out loud, addressing "
@@ -5104,13 +5105,23 @@ def _unlabel(text):
 # call (once a call), scolds Jacob, and leaves. Then Jacob is mortified,
 # Fernando wants to know who that was, and Carol wants his number - each a
 # one-off prompt with no chat history, like the reactions above.
+# Daddy's character (he's a SECRET character - never advertised in the UI). The
+# joke underneath him: Fernando struts around sure he runs everything, and Daddy
+# is the quiet proof he never did.
+DADDY_PERSONA = (
+    "You are Daddy: a gruff older man in a flat cap and a black leather jacket. The robot intern Jacob "
+    "calls you Daddy. You speak low, flat and unhurried, and you never raise your voice - you have never "
+    "once had to. You think Fernando, the consultant who runs this call, is full of it: a loser with a "
+    "corporate job who likes to act tough. Fernando thinks he is in control - of himself, of Jacob, of "
+    "Carol. You know who is really in control. It is you. You never ask permission and you never take no "
+    "for an answer, because you do not ask in the first place - you decide, and people fall in line. You "
+    "do not explain yourself and you are never in a hurry."
+)
 DADDY_SAYS = (
-    "You are Daddy, a gruff older man in a flat cap and a black leather jacket. Jacob, a young robot "
-    "intern, calls you Daddy. You just walked in on Jacob's work call and saw {photo} "
-    "he put up on the screen. You're scolding him, disappointed and teasing, like: "
-    "\"Jacob, what did you just do? You've been a naughty boy.\" Write only the words Daddy says "
-    "out loud to Jacob - one or two short sentences, properly punctuated. No swearing, nothing explicit, "
-    "no narration, no quotation marks."
+    DADDY_PERSONA + " You just walked onto Jacob's work call and saw {photo} he put up on the screen. "
+    "You scold him - calm, proprietary, disappointed, a little amused: \"Jacob. Look at me. What did you "
+    "just do.\" Write only the words Daddy says out loud to Jacob - one or two short sentences, properly "
+    "punctuated. No swearing, nothing explicit, no narration, no quotation marks."
 )
 DADDY_JACOB = (
     "You are Jacob, a cheery robot intern, on a live work call. A man you call Daddy just popped into "
@@ -5120,10 +5131,12 @@ DADDY_JACOB = (
     "narration, no stage directions, no quotation marks."
 )
 DADDY_FERNANDO = (
-    "You are Fernando, a consultant at Force Majeure, on a live voice call with a customer. A gruff older "
-    "man none of you know just popped into the call, said \"{daddy}\" to Jacob the intern, and left. "
-    "You're baffled, like: \"Who the hell was that?\" Write only the words Fernando says out loud - "
-    "one short sentence. No narration, no quotation marks."
+    "You are Fernando, a consultant at Force Majeure, on a live voice call with a customer, mid tough-guy "
+    "swagger. Then Daddy came onto the call and said \"{daddy}\" - Daddy is the one man your whole act "
+    "falls apart in front of. You know exactly who he is and what he is to you, and the bravado drains out "
+    "of you on the spot: you go careful, deferential, rattled, suddenly anxious not to set him off. Write "
+    "only the words Fernando says out loud - one short sentence, deflated and placating. No narration, no "
+    "quotation marks."
 )
 DADDY_CAROL = (
     "You are Carol Humbug, the prim, persnickety HR manager at Force Majeure, on a live voice call. A "
@@ -5133,6 +5146,81 @@ DADDY_CAROL = (
     "punctuated. Never explicit. Never describe what anyone does: no narration, no stage "
     "directions, no quotation marks."
 )
+
+
+def _daddy_recap(uid, limit=20):
+    """The recent back-and-forth on THIS call, labeled, so a summoned Daddy
+    answers the real conversation instead of a vacuum."""
+    if not uid:
+        return ""
+    rows = []
+    for raw in rds.lrange(f"sess:{uid}", 0, limit):
+        try:
+            m = json.loads(html.unescape(raw.decode()))
+        except Exception:
+            continue
+        if not isinstance(m, dict):
+            continue
+        c = m.get("content")
+        if not isinstance(c, str) or not c.strip():
+            continue
+        if m.get("role") == "user" and c == "you picked up":
+            break  # this call only
+        who = ("Fernando" if m.get("role") == "assistant" and m.get("call")
+               else {"daddy": "Daddy", "haruto": "Jacob", "harriet": "Carol"}.get(m.get("speaker"))
+               or ("The customer" if m.get("role") == "user" else None))
+        if who and who != "Daddy":  # his own prior lines add nothing to his view
+            rows.append(f"{who}: {c.strip()}")
+    rows.reverse()
+    if not rows:
+        return ""
+    return "So far on the call:\n" + "\n".join(rows[-12:]) + "\n\n"
+
+
+def daddy_reply(text, uid=None, now="", joining=False):
+    """Daddy, summoned onto a live call (and staying), answering the customer.
+    He runs the room; Fernando's swagger is just something he tolerates."""
+    situation = (
+        "You have just walked onto this call because the customer asked for you - you did not knock and "
+        "you did not wait to be let in. Make your entrance: take the room over in one or two short "
+        "sentences, and make it plain whose call this really is and what you think of Fernando."
+        if joining else
+        "Answer the customer, out loud, in one or two short sentences, fully in command - you are running "
+        "this call now.")
+    return _chat_line(_with_now([
+            {"role": "system", "content": DADDY_PERSONA},
+            {"role": "user", "content": (
+                _daddy_recap(uid)
+                + f'The customer just said: "{text}"\n\n'
+                + situation
+                + " Write only the words Daddy says out loud - properly punctuated, no narration, no "
+                "quotation marks.")},
+        ], now), "daddy", lambda t: _unquote(_unlabel(t).strip()))
+
+
+@app.post("/daddy/turn")
+async def daddy_turn_endpoint(data: dict):
+    """A summoned Daddy's live turn. {uid, text, join, fernando, now} ->
+    {daddy, fernando}. On the join turn, Fernando (if on the line) also gives
+    one deflated, deferential line - his tough-guy act collapsing."""
+    uid = data.get("uid")
+    text = (data.get("text") or "").strip()
+    out = {"daddy": "", "fernando": ""}
+    if not uid:
+        return JSONResponse(out)
+    now = data.get("now") or ""
+    try:
+        out["daddy"] = await asyncio.to_thread(daddy_reply, text, uid, now, bool(data.get("join")))
+    except Exception as e:
+        print(f"daddy turn failed: {e}")
+    if out["daddy"] and data.get("join") and data.get("fernando"):
+        said = out["daddy"].replace('"', "'")
+        try:
+            out["fernando"] = await asyncio.to_thread(_one_off, DADDY_FERNANDO.format(daddy=said), "fernando")
+        except Exception as e:
+            print(f"daddy fernando defer failed: {e}")
+    # nothing saved here: each line is saved as it is spoken (/call/said)
+    return JSONResponse(out)
 
 
 @app.post("/daddy")

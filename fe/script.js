@@ -1422,8 +1422,13 @@ function callSend(text) {
   _call.hops = 0; // the characters may answer each other again
   _call.heard = text;
   _call.tokens = 0;
+  // Daddy, once summoned, runs the room: every turn is his, nobody else gets one.
+  if (_call.daddyHere) { daddyTurn(_call, text); return; }
   // the intern has the phone: he answers, nobody else is on yet
   if (_call.intern) { harutoTurn(text); return; }
+  // Secret character: say "Daddy" once Fernando's on and he barges onto the line
+  // and stays. He never asks permission - he's already decided.
+  if (DADDY_NAME.test(text)) { daddyJoin(_call, text); return; }
   // said her name: Carol (HR) answers, not WhackGPT. Loose on spelling -
   // speech recognition also writes Carole / Carroll / Karol / Carl / Karl.
   const toHarriet = _call.harriet && HARRIET_NAME.test(text);
@@ -2035,6 +2040,7 @@ function harutoTurn(text, pre) {
 // already in the chat (her /harriet/reply answer).
 var JACOB_NAME = /\b(ja[ck]ob|jake)\b/i; // Jacob / Jakob / Jake (dictation)
 var FERNANDO_NAME = /\bfernand[oa]\b/i;
+var DADDY_NAME = /\bdadd(?:y|ie)\b/i; // the secret character - say his name and he barges on
 // When one character names another who's on the call, that one answers -
 // Jacob <-> Carol, Fernando -> Jacob, Fernando <-> Carol. (Never Jacob ->
 // Fernando: Fernando doesn't hear Jacob.) At most MAX_HOPS of these in a
@@ -2257,6 +2263,45 @@ function daddySpeak(call, text, then) {
     .catch((e) => { if (e && e.hungUp) throw e; return speakBrowser(text, after, { pick: (vs) => vs.find((x) => /^en/i.test(x.lang || '')) || null, pitch: 0.6, rate: 1.0 }); })
     .then(() => { if (_call === call && call.phase === 'daddy') holdStop(); })
     .catch((e) => { console.log('[daddy] voice failed', e); after(); });
+}
+
+// The customer asked for Daddy: he barges onto the call, takes it over, and
+// STAYS (secret character). On the way in, Fernando (if he's on) gives one
+// deflated, deferential line - his tough-guy act collapsing. Then it's the
+// customer's turn, and from here every turn goes to Daddy (he's running it).
+function daddyJoin(call, text) {
+  const yours = () => { if (_call === call) { call.heard = ''; callSet('listening'); } };
+  callSet('thinking');
+  postJSON('/daddy/turn', { uid: _uid, text, join: true, fernando: fernandoOn(call), now: localNow() })
+    .then((v) => {
+      if (_call !== call || call.phase !== 'thinking') return;
+      if (!v.daddy) { yours(); return; }
+      call.daddyHere = true;
+      Hangout._toast('Daddy joined the call');
+      callRender();
+      lineSaid('daddy', v.daddy);
+      const fern = () => {
+        if (_call !== call) return;
+        if (v.fernando) { lineSaid('fernando', v.fernando); fernandoSays(call, v.fernando, yours); }
+        else yours();
+      };
+      daddySpeak(call, v.daddy, fern);
+    })
+    .catch((e) => { console.log('[daddy] join failed', e); yours(); });
+}
+
+// Daddy is on the line and running the room: he answers the customer's turn.
+function daddyTurn(call, text) {
+  const yours = () => { if (_call === call) { call.heard = ''; callSet('listening'); } };
+  callSet('thinking');
+  postJSON('/daddy/turn', { uid: _uid, text, now: localNow() })
+    .then((v) => {
+      if (_call !== call || call.phase !== 'thinking') return;
+      if (!v.daddy) { yours(); return; }
+      lineSaid('daddy', v.daddy);
+      daddySpeak(call, v.daddy, yours);
+    })
+    .catch((e) => { console.log('[daddy] turn failed', e); yours(); });
 }
 
 // Fernando speaks a scripted line (no turn of his own, never reviewed)
