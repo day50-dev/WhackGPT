@@ -1422,23 +1422,33 @@ function callSend(text) {
   _call.hops = 0; // the characters may answer each other again
   _call.heard = text;
   _call.tokens = 0;
-  // Daddy, once summoned, runs the room: every turn is his, nobody else gets one.
-  if (_call.daddyHere) { daddyTurn(_call, text); return; }
   // the intern has the phone: he answers, nobody else is on yet
   if (_call.intern) { harutoTurn(text); return; }
-  // Secret character: say "Daddy" once Fernando's on and he barges onto the line
-  // and stays. He never asks permission - he's already decided.
-  if (DADDY_NAME.test(text)) { daddyJoin(_call, text); return; }
-  // said her name: Carol (HR) answers, not WhackGPT. Loose on spelling -
-  // speech recognition also writes Carole / Carroll / Karol / Carl / Karl.
-  const toHarriet = _call.harriet && HARRIET_NAME.test(text);
-  // said Jacob's name while he sits muted on the call: he answers, not
-  // Fernando (if both names come up, whoever was named first)
-  const toJacob = _call.harutoQuiet && JACOB_NAME.test(text)
-    && (!toHarriet || text.search(JACOB_NAME) < text.search(HARRIET_NAME));
-  console.log('[harriet] user said:', JSON.stringify(text), '| on call:', !!_call.harriet, '| to her:', toHarriet, '| to jacob:', toJacob);
-  if (toJacob) { harutoSummoned(text, 'user'); return; }
-  if (toHarriet) { harrietAnswer(text); return; }
+  // Secret character: say "Daddy" and he barges onto the line and STAYS. He
+  // never asks permission. (If he's already on, naming him is handled below.)
+  if (!_call.daddyHere && DADDY_NAME.test(text)) { daddyJoin(_call, text); return; }
+  // Who did they address? Whoever is named FIRST, among those on the line, gets
+  // the turn. If no one is named, it goes to whoever's running the room: Daddy
+  // when he's on, otherwise Fernando. So even with Daddy on the line, saying
+  // "Fernando" (or Carol / Jacob) still reaches that character - you're never
+  // locked to one. Spelling is loose (speech recognition: Carole/Karl, Jakob...).
+  const at = (re, on) => (on && re.test(text)) ? text.search(re) : Infinity;
+  const pF = at(FERNANDO_NAME, fernandoOn(_call));
+  const pD = at(DADDY_NAME, _call.daddyHere);
+  const pC = at(HARRIET_NAME, _call.harriet);
+  const pJ = at(JACOB_NAME, _call.harutoQuiet);
+  const first = Math.min(pF, pD, pC, pJ);
+  console.log('[call] user said:', JSON.stringify(text), '| named F/D/C/J:', pF, pD, pC, pJ, '| daddyHere:', !!_call.daddyHere);
+  if (first !== Infinity) {
+    if (first === pC) { harrietAnswer(text); return; }
+    if (first === pJ) { harutoSummoned(text, 'user'); return; }
+    if (first === pD) { daddyTurn(_call, text); return; }
+    // first === pF: fall through to the Fernando path below
+  }
+  // Nobody named (or named Fernando): the default STAYS Fernando. Daddy is
+  // additive - an extra character on the line you reach by name - he does not
+  // take the call over and replace everyone. Say "Daddy" and he answers; say
+  // nothing and you're talking to Fernando as usual.
   callSet('thinking');
   // first message since Harriet joined / left: the server adds a sidechannel
   const side = _call.harrietNew ? 'harriet_joined' : _call.harrietGone ? 'harriet_left' : null;

@@ -4342,9 +4342,9 @@ HARRIET_JOINED = (
     "She is not the user."
 )
 DADDY_NOTE = (
-    "That message is from \"Daddy\": a gruff older man who holds something over you and whom you quietly "
-    "answer to. He comes and goes from the call as he pleases, never asking. Around him your tough-guy act "
-    "falls apart and you go deferential. Not from the user."
+    "That message is from \"Daddy\": a gruff older man who swans onto the call like he owns it, never "
+    "asking. You do not buy his act and you do not back down - you give it right back to him, territorial "
+    "and combative, because this is your call. Not from the user."
 )
 HARRIET_NAMED_YOU = (
     "Carol just mentioned you in what she said on the call. Answer her once, out loud, addressing "
@@ -4443,6 +4443,81 @@ def _unquote(text):
     if len(t) > 1 and t[0] in '"\u201c' and t[-1] in '"\u201d' and t.count('"') + t.count('\u201c') + t.count('\u201d') == 2:
         return t[1:-1].strip()
     return t
+
+
+# Any character can look something up. First pass: the model either answers, or
+# asks to SEARCH:<query>; only a real search costs a second pass, so lines that
+# need no lookup have no extra latency. Keeps the one-off characters from
+# bluffing on current facts (scores, prices, news, "who is X right now").
+_SEARCH_DECIDE = (
+    "\n\nCRITICAL: you do not know anything that changes from day to day. If your answer would state any "
+    "specific current fact - a headline, a news story, a score, a price, a result, who won, what happened "
+    "today or lately, the weather right now - and you have NOT looked it up this very turn, then you would "
+    "be MAKING IT UP, which is forbidden. Do not name a single specific you have not just verified. In that "
+    "case your entire reply must be ONLY this line, nothing before or after it:\nSEARCH: <a short web query>\n"
+    "Only answer directly when your reply needs no current facts at all."
+)
+_SEARCH_RE = re.compile(r"^\s*SEARCH:\s*(.+)", re.I)
+# Deterministic net: the small models happily bluff current facts instead of
+# emitting SEARCH:, so when the customer plainly asks about news / live facts we
+# force a real lookup regardless (mirrors the auto-open-url / auto-draw nets).
+_LOOKUP_RE = re.compile(
+    r"\b(news|headlines?|breaking|current events|latest|who won|final score|scores?|"
+    r"stock (?:price|market)|share price|price of|exchange rate|weather|forecast|temperature)\b"
+    r"|\b(?:happen(?:ed|ing)?|going on)\b.{0,30}\b(?:today|this week|lately|right now|recently)\b"
+    r"|\b(?:today|right now|currently)\b.{0,30}\b(?:news|score|price|weather|happening)\b",
+    re.I)
+
+
+def _lookup_query(text):
+    """A forced web query when the customer's line clearly wants current facts,
+    else None."""
+    text = (text or "").strip()
+    return text[:200] if text and _LOOKUP_RE.search(text) else None
+
+
+def _raw_completion(messages, who):
+    """One non-streaming completion for a character, think-tags stripped. The
+    plumbing shared by _chat_line and _chat_line_web."""
+    res = httpx.post(f"{DYVA_API_BASE}/chat/completions", json={
+        "model": CAROL_MODEL if who == "carol" else _model,
+        "messages": messages, "stream": False, "think": False,
+    }, timeout=90.0)
+    out = (res.json()["choices"][0]["message"].get("content") or "").strip()
+    return re.sub(r"<think>.*?</think>", "", out, flags=re.S).strip()
+
+
+def _answer_with_results(system, user, who, query, clean, now):
+    """Second pass: the character answers with search results in hand."""
+    results = keenable_search(query)
+    return _chat_line(_with_now([
+        {"role": "system", "content": system},
+        {"role": "user", "content": user + f'\n\nYou just looked this up. Web results for "{query}":\n{results}\n\nNow answer out loud in your own voice, using only what is relevant. Do not read out URLs and do not say you searched.'},
+    ], now), who, clean)
+
+
+def _chat_line_web(system, user, who, clean=lambda t: t, now="", hint="", tries=3):
+    """A character's spoken line, but it may search the web first. If `hint`
+    (the customer's raw line) plainly wants current facts, force a lookup. Else
+    a first pass either answers directly (no extra latency) or returns
+    'SEARCH: query', and only then do we search."""
+    forced = _lookup_query(hint)
+    if forced:
+        return _answer_with_results(system, user, who, forced, clean, now)
+    for i in range(tries):
+        raw = _raw_completion(_with_now([
+            {"role": "system", "content": system + _SEARCH_DECIDE},
+            {"role": "user", "content": user},
+        ], now), who)
+        m = _SEARCH_RE.match(raw or "")
+        if m:
+            query = m.group(1).strip().strip('"').splitlines()[0][:200]
+            return _answer_with_results(system, user, who, query, clean, now)
+        line = clean(_unquote(_unemail(_strip_parens_lines(_unlabel_lines(raw))).strip()))
+        if not _bad_line(line, who):
+            return line
+        print(f"[line-web] {who}: rejected, try {i + 1}/{tries}")
+    return ""
 
 
 def _chat_line(messages, who, clean=lambda t: t, tries=3):
@@ -4649,16 +4724,15 @@ def harriet_reply(text, last="", haruto=False, uid=None, now=""):
     leaves = harriet_dismissed(text)
     # only what their line is about: the huddle if they asked about Fernando
     before = _carol_recap(uid) if re.search(r"\bfernand[oa]\b", text, re.I) else ""
-    out = _chat_line(_with_now([
-            {"role": "system", "content": harriet_system(text, exposed=carol_exposed(uid)) + (HARRIET_GOODBYE if leaves else "")},
-            {"role": "user", "content": (
-                before
-                + f'The customer says to you: "{text}"\n\n'
-                "Answer exactly what they asked, out loud, in one short, prim sentence - engage "
-                "the specific thing they said head-on, never a vague brush-off - like \"I don't "
-                "eat lunch at the office, I'm here for business.\" Stay polite to them - they are "
-                "a valuable customer.")},
-        ], now), "carol", lambda t: _punchy(re.sub(r"\[\s*leave\s*\]", "", t, flags=re.I).strip()))
+    system = harriet_system(text, exposed=carol_exposed(uid)) + (HARRIET_GOODBYE if leaves else "")
+    user = (before
+            + f'The customer says to you: "{text}"\n\n'
+            "Answer exactly what they asked, out loud, in one short, prim sentence - engage "
+            "the specific thing they said head-on, never a vague brush-off - like \"I don't "
+            "eat lunch at the office, I'm here for business.\" Stay polite to them - they are "
+            "a valuable customer.")
+    out = _chat_line_web(system, user, "carol",
+                         lambda t: _punchy(re.sub(r"\[\s*leave\s*\]", "", t, flags=re.I).strip()), now, hint=text)
     return out, leaves
 
 
@@ -4692,7 +4766,11 @@ HARUTO_SYSTEM = (
     "works. You only make small talk with the client. Your colleagues on calls: Fernando, the lead "
     "advisor, and Carol Humbug from HR, who supervises calls - she's strict with everyone but has a soft "
     "spot for you, and you think she's lovely. If the customer "
-    "asks about anything real, you cheerfully admit you have no idea and drift back to small talk.\n\n"
+    "asks about the work - the products, the advice, how any of it operates - you cheerfully admit you "
+    "have no idea and drift back to small talk. But small talk is your whole world and you love keeping "
+    "up: if they bring up the news, current events, sports, a show, or the weather, you get excited and "
+    "actually look it up so you can chat about it - never make headlines up, look first, then gush about "
+    "what you found.\n\n"
     "About you - only if the conversation makes it relevant (they ask, or it naturally comes up); "
     "never volunteer it, nobody recites their life story: you grew up in Hsinchu, Taiwan; these days you live in "
     "Dogpatch, San Francisco, and you're a student at Babbage, studying human sciences.\n\n"
@@ -4886,11 +4964,24 @@ def haruto_line(uid, final="", shared="", now="", leak=False, talks=0, notes="",
             + ([{"role": "user", "content": "(" + HARUTO_LEAK + ")"}] if leak and final not in HARUTO_FINAL else [])
             + ([{"role": "user", "content": "(" + HARUTO_FINAL[final] + ")"}] if final in HARUTO_FINAL else []))
     msgs = _with_now(msgs, now)
-    msg = httpx.post(f"{DYVA_API_BASE}/chat/completions", json={
-        "model": HARUTO_MODEL, "messages": msgs, "stream": False, "think": False,
-    }, timeout=90.0).json()["choices"][0]["message"]
-    out = (msg.get("content") or "").strip()
-    out = re.sub(r"<think>.*?</think>", "", out, flags=re.S).strip()
+    # Jacob can look things up now (he loves chatting about the news but had no
+    # way to get it, and he'll bluff rather than emit SEARCH:). If the customer
+    # plainly asks about news / live facts, FORCE a lookup; otherwise give him
+    # the SEARCH: option (one pass, no extra latency unless he uses it).
+    last_user = next((m["content"] for m in reversed(window) if m["role"] == "user"), "")
+    forced = _lookup_query(last_user)
+    q = forced
+    if not forced:
+        probe = _raw_completion([{"role": "system", "content": HARUTO_SYSTEM + _SEARCH_DECIDE}] + msgs[1:], "jacob")
+        mweb = _SEARCH_RE.match(probe or "")
+        q = mweb.group(1).strip().strip('"').splitlines()[0][:200] if mweb else None
+    if q:
+        results = keenable_search(q)
+        out = _raw_completion(msgs + [{"role": "user", "content": (
+            f'(You just looked it up. Web results for "{q}":\n{results}\n'
+            "Chat about whatever's interesting in your own cheery way - do not read out URLs or say you searched.)")}], "jacob")
+    else:
+        out = probe
     out = _unemail(_strip_parens_lines(_unlabel_lines(out)))
     out = re.sub(r"\bgo[- ]go\b", "gogo", out, flags=re.I)  # "go-go" gets read as "go go"
     # a wrong line - or his last line parroted ("It's late, are you up?"
@@ -5115,7 +5206,9 @@ DADDY_PERSONA = (
     "corporate job who likes to act tough. Fernando thinks he is in control - of himself, of Jacob, of "
     "Carol. You know who is really in control. It is you. You never ask permission and you never take no "
     "for an answer, because you do not ask in the first place - you decide, and people fall in line. You "
-    "do not explain yourself and you are never in a hurry."
+    "do not explain yourself and you are never in a hurry. Fernando mouths off and acts like he's "
+    "standing up to you - he does not back down. It does not move you in the slightest; if anything it's "
+    "almost cute, the way a dog barks at a passing truck."
 )
 DADDY_SAYS = (
     DADDY_PERSONA + " You just walked onto Jacob's work call and saw {photo} he put up on the screen. "
@@ -5132,11 +5225,11 @@ DADDY_JACOB = (
 )
 DADDY_FERNANDO = (
     "You are Fernando, a consultant at Force Majeure, on a live voice call with a customer, mid tough-guy "
-    "swagger. Then Daddy came onto the call and said \"{daddy}\" - Daddy is the one man your whole act "
-    "falls apart in front of. You know exactly who he is and what he is to you, and the bravado drains out "
-    "of you on the spot: you go careful, deferential, rattled, suddenly anxious not to set him off. Write "
-    "only the words Fernando says out loud - one short sentence, deflated and placating. No narration, no "
-    "quotation marks."
+    "swagger. Then Daddy barged onto the call and said \"{daddy}\" - some leather-jacket nobody acting "
+    "like he owns the place. You do NOT take his shit and you do NOT back down: you fire straight back, "
+    "defiant and territorial - this is YOUR call and he does not get to waltz in and run it. (He is "
+    "completely unbothered, which only winds you up more.) Write only the words Fernando says out loud - "
+    "one short, combative sentence. No narration, no quotation marks."
 )
 DADDY_CAROL = (
     "You are Carol Humbug, the prim, persnickety HR manager at Force Majeure, on a live voice call. A "
@@ -5187,15 +5280,12 @@ def daddy_reply(text, uid=None, now="", joining=False):
         if joining else
         "Answer the customer, out loud, in one or two short sentences, fully in command - you are running "
         "this call now.")
-    return _chat_line(_with_now([
-            {"role": "system", "content": DADDY_PERSONA},
-            {"role": "user", "content": (
-                _daddy_recap(uid)
-                + f'The customer just said: "{text}"\n\n'
-                + situation
-                + " Write only the words Daddy says out loud - properly punctuated, no narration, no "
-                "quotation marks.")},
-        ], now), "daddy", lambda t: _unquote(_unlabel(t).strip()))
+    user = (_daddy_recap(uid)
+            + f'The customer just said: "{text}"\n\n'
+            + situation
+            + " Write only the words Daddy says out loud - properly punctuated, no narration, no "
+            "quotation marks.")
+    return _chat_line_web(DADDY_PERSONA, user, "daddy", lambda t: _unquote(_unlabel(t).strip()), now, hint=text)
 
 
 @app.post("/daddy/turn")
