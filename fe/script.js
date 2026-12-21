@@ -918,6 +918,9 @@ function renderMessages(messages, doClear) {
       });
       btnGroup.appendChild(regenBtn);
 
+      // The hover controls go LEFT of the persistent tags (location, +N), so the
+      // persistent bits stay anchored at the right edge and don't shift on hover.
+      footer.appendChild(btnGroup);
       if (_geo && _geo.label) {
         const loc = document.createElement('span');
         loc.className = 'user-loc';
@@ -928,8 +931,6 @@ function renderMessages(messages, doClear) {
       if (typeof msg.content === 'string' && msg.content.trim()) {
         footer.appendChild(tokenLabel(msg.content, true));
       }
-
-      footer.appendChild(btnGroup);
       messageEl.appendChild(footer);
     }
 
@@ -2457,7 +2458,10 @@ function applyGeoToFooters() {
     loc.className = 'user-loc';
     loc.innerHTML = '<i class="fas fa-location-dot"></i> ' + _geo.label;
     loc.title = 'We can see where you are';
-    footer.insertBefore(loc, footer.firstChild);
+    // Keep order: hover controls (left) | location | +N tokens (right edge).
+    const tok = footer.querySelector('.msg-tokens.training');
+    if (tok) footer.insertBefore(loc, tok);
+    else footer.appendChild(loc);
   });
 }
 
