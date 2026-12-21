@@ -938,7 +938,7 @@ function renderMessages(messages, doClear) {
     // message and a live reply get the identical bar.
     if (msg.role === 'assistant' && typeof msg.content === 'string' && msg.content.trim()) {
       attachSpeak(content, msg.content);  // read-aloud lives in the "more" chip
-      messageEl.appendChild(tokenLabel(msg.content, false));  // emit token count
+      content.appendChild(tokenLabel(msg.content, false));  // emit token count (caption under the reply)
     }
 
     // Persisted references (from a page refresh / history load): show the
@@ -2490,8 +2490,10 @@ function tokenLabel(text, training) {
   const el = document.createElement('span');
   el.className = 'msg-tokens' + (training ? ' training' : '');
   el.innerHTML = '<i class="fas ' + (training ? 'fa-database' : 'fa-hashtag') + '"></i> '
-    + (training ? '+' + n.toLocaleString() + ' training tokens' : '~' + n.toLocaleString() + ' tokens');
-  if (training) el.title = 'Added to your training data';
+    + (training ? '+' + n.toLocaleString() : '~' + n.toLocaleString() + ' tokens');
+  el.title = training
+    ? n.toLocaleString() + ' training tokens harvested from this message'
+    : n.toLocaleString() + ' tokens emitted';
   return el;
 }
 
@@ -2511,6 +2513,10 @@ function updateTrainingCounter() {
   el.innerHTML = total
     ? '<i class="fas fa-database"></i> ' + total.toLocaleString() + ' training tokens harvested'
     : '';  // nothing harvested yet - stay hidden (.training-counter:empty)
+  // In the share bar the counter shares the centered slot with "everything is a
+  // lie" - as soon as there's anything to harvest, the lie gives way to the count.
+  const lie = document.getElementById('sbLie');
+  if (lie) lie.style.display = total ? 'none' : '';
 }
 
 function set_context(what) {
@@ -2988,7 +2994,7 @@ async function sendMessage(regenText, isRegen, isEdit, originalText, opts) {
         showScoring(contentEl);
         showReferences(contentEl);
       }
-      assistantMsgEl.appendChild(tokenLabel(partialContent, false));  // emit token count
+      contentEl.appendChild(tokenLabel(partialContent, false));  // emit token count (caption under the reply)
       // This reply is now the most recent: its bar is expanded, every
       // previous bar is collapsed (same rule as history load).
       settleBottomBars();
