@@ -1036,6 +1036,8 @@ table {
   color: var(--text-secondary);
 }
 .scoring-spinner {
+  display: inline-block;
+  vertical-align: -0.15em;
   width: 0.85rem;
   height: 0.85rem;
   border: 2px solid var(--border-color);
