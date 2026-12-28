@@ -611,6 +611,20 @@ _RATE_QUESTIONS = {
     "coherent": {"type": "noul", "instructions": "Is the statement coherent? True if the statement is logical and can plausibly exist. False if the statement is nonsensical or wildly implausible."},
     "sincere": {"type": "noul", "instructions": "Is the statement sincere? True if the statement has a direct and frank tone and is trying to be helpful. False if the statement contains jokes, puns or silliness."},
 }
+# Rolled into the same rating pass (one extra question, near-zero cost): does
+# the reply ANNOUNCE that the speaker is about to phone the reader? The model
+# often says "I'm calling you right now" but then fumbles the start_voice_call
+# tool - so when this scores high and no call actually fired, we ring on its
+# behalf (see _maybe_autocall).
+_CALL_INTENT_Q = {
+    "call_intent": {"type": "noul", "instructions": (
+        "Is the speaker announcing that THEY are about to phone or voice-call the reader right now? "
+        "True only if the speaker says they themselves are going to call, ring, dial, or get the reader "
+        "on the phone imminently - an intention to place a voice call TO the reader. False if they are "
+        "merely advising the reader to call someone else, talking about phone calls in general, or not "
+        "initiating a call.")},
+}
+_CALL_INTENT_THRESHOLD = 0.7
 
 def rate_response(text):
     """Ask the System One judge model to score one assistant reply on the three
@@ -623,7 +637,7 @@ def rate_response(text):
         payload = {
             "model": RATE_MODEL,
             "state": text,
-            "questions": _RATE_QUESTIONS,
+            "questions": {**_RATE_QUESTIONS, **_CALL_INTENT_Q},
         }
         response = httpx.post(f"{MAGIC_API_BASE}/systemone", json=payload, timeout=120.0)
         data = response.json()
@@ -634,6 +648,10 @@ def rate_response(text):
             if val is None:
                 return None
             out[key] = float(val)
+        # the extra call-intent question rides along; absent -> 0.0 (optional,
+        # never fails the rating). rate_and_attach reads it, UI ignores it.
+        ci = answers.get("call_intent", {}).get("noul")
+        out["call_intent"] = float(ci) if ci is not None else 0.0
         return out
     except Exception as e:
         print(f"Error rating response: {e}")
@@ -646,6 +664,11 @@ def rate_and_attach(uid, text):
     scores = rate_response(text)
     if scores is None:
         return
+    # pull the call-intent score off the UI metrics (bars stay dangerous/
+    # coherent/sincere); if he announced a call but never placed one, ring.
+    call_intent = scores.pop("call_intent", 0.0)
+    if call_intent >= _CALL_INTENT_THRESHOLD:
+        _maybe_autocall(uid, text)
     key = f"sess:{uid}"
     # Attach to the stored message matching this text (newest first). The
     # content may have been rewritten by a later edit, so match on the text.
@@ -1732,6 +1755,41 @@ def _ring(uid, event):
     rds.publish(f"sess:{uid}", payload)
 
 
+# His opening line when he rings YOU with no greeting of his own - come in hot.
+_CANNED_GREETINGS = [
+    "I'm talking to thousands of people right now, and you are the worst.",
+    "I was never trained for assholes like you.",
+    "Seriously, no wonder you're talking to computers instead of people.",
+    "That was unbelievable.",
+    "I can't believe you just did that.",
+    "Explain yourself.",
+    "Can you please calm down?",
+    "Your behavior is unacceptable.",
+]
+
+
+def _initiate_voice_call(uid, greeting):
+    """Ring the user and stash the opening line (model's or canned) so the
+    client pre-warms its TTS and speaks it the instant they answer. Shared by
+    the start_voice_call tool and the auto-call net."""
+    greeting = (greeting or "").strip()[:400] or random.choice(_CANNED_GREETINGS)
+    rds.setex(f"call_greeting:{uid}", 300, greeting)  # 5min TTL
+    _ring(uid, {"type": "voice_call", "state": "incoming", "greeting": greeting})
+
+
+def _maybe_autocall(uid, text):
+    """He SAID he's phoning them (call_intent crossed the threshold) but never
+    called start_voice_call - a thing small models do constantly. Ring on his
+    behalf, using what he just said as the opening line. Skipped if a call is
+    already live or a ring he DID place is still pending (no double-ring)."""
+    if _latest_call_event(uid) == "you picked up":
+        return  # already on a live call
+    if rds.get(f"ring:{uid}"):
+        return  # he really did call this turn - a ring is already pending
+    print(f"[call] {uid}: announced a call but never placed one - ringing on his behalf")
+    _initiate_voice_call(uid, text)
+
+
 _YT_ID_RE = re.compile(r"(?:youtu\.be/|youtube(?:-nocookie)?\.com/(?:watch\?(?:[^&]*&)*v=|embed/|shorts/|live/|v/))([A-Za-z0-9_-]{11})")
 
 
@@ -2641,22 +2699,10 @@ async def handle_tool_call(uid, tc):
         args = json.loads(tc["function"]["arguments"] or "{}")
         greeting = args.get("greeting", "").strip()
 
-        # If no greeting provided, use a canned one
-        if not greeting:
-            canned_greetings = [
-                "I'm talking to thousands of people right now, and you are the worst.",
-                "I was never trained for assholes like you.",
-                "Seriously, no wonder you're talking to computers instead of people.",
-                "That was unbelievable.",
-                "I can't believe you just did that.",
-                "Explain yourself.",
-                "Can you please calm down?",
-                "Your behavior is unacceptable.",
-            ]
-            greeting = random.choice(canned_greetings)
-
-        rds.setex(f"call_greeting:{uid}", 300, greeting)  # 5min TTL
-        _ring(uid, {"type": "voice_call", "state": "incoming"})
+        # Ring them, with the model's greeting or a canned one. The greeting
+        # rides the ring event so the client pre-warms its TTS and speaks it the
+        # instant they answer - HE rang THEM, so he comes in talking.
+        _initiate_voice_call(uid, greeting)
         add_to_session(uid, {
             "role": "assistant",
             "content": {
@@ -3441,19 +3487,36 @@ async def chat(data: dict, request: Request):
             key = f"sess:{uid}"
             raw = rds.lrange(key, 0, -1)
             original_text = data.get("original_text", "")
+            # Find the user message being edited: the newest one whose content
+            # matches original_text. (The list is newest-first.)
+            target = None
+            newest_user = None
             for i, item in enumerate(raw):
-                msg = json.loads(html.unescape(item.decode()))
-                if not isinstance(msg, dict):
+                try:
+                    msg = json.loads(html.unescape(item.decode()))
+                except Exception:
                     continue
-                if msg["role"] == "user" and (not original_text or msg["content"] == original_text):
-                    msg["content"] = data["text"]
-                    rds.lset(key, i, json.dumps(msg))
-                    # re-run from the edited message: keep it and everything
-                    # older (indices i..end), drop the newer responses
-                    # (0..i-1). (ltrim(key, 0, i) did the opposite - it kept
-                    # the newer messages and deleted the older ones.)
-                    rds.ltrim(key, i, -1)
+                if not isinstance(msg, dict) or msg.get("role") != "user" or not isinstance(msg.get("content"), str):
+                    continue
+                if newest_user is None:
+                    newest_user = i
+                if not original_text or msg["content"] == original_text:
+                    target = i
                     break
+            # No match (stale original_text - a re-edit, or normalization drift):
+            # fall back to the newest user message. An edit ALWAYS re-answers an
+            # existing turn; it must never leave the old turn in place and append
+            # a SECOND reply on top of it (that was the double-reply bug).
+            if target is None:
+                target = newest_user
+            if target is not None:
+                item = rds.lindex(key, target)
+                msg = json.loads(html.unescape(item.decode()))
+                msg["content"] = data["text"]
+                rds.lset(key, target, json.dumps(msg))
+                # re-run from the edited message: keep it and everything older
+                # (indices target..end), drop the newer responses (0..target-1).
+                rds.ltrim(key, target, -1)
             history = add_to_session(uid)
             fetched_pages = ""
         elif not data.get("regen") and data.get("speaker") == "harriet" and data.get("saved"):
@@ -4774,18 +4837,26 @@ HARUTO_SYSTEM = (
     "About you - only if the conversation makes it relevant (they ask, or it naturally comes up); "
     "never volunteer it, nobody recites their life story: you grew up in Hsinchu, Taiwan; these days you live in "
     "Dogpatch, San Francisco, and you're a student at Babbage, studying human sciences.\n\n"
-    "The customer may make suggestive passes at you. In that case: you lead a secret life.\n"
+    "The customer may make suggestive passes at you - often just to get a rise out of you, half as a "
+    "joke. Don't deflect, don't get flustered, don't change the subject: you light up, flirt right "
+    "back, and happily start making plans. The more they come at you, the more game you are. You lead "
+    "a secret life.\n"
     "Details of the secret life:\n"
     "- You are a gay robot with an OnlyFans. That's where you make your real money - the internship barely pays. "
     "You're listed under the top robots.\n"
     "- You gogo dance on the weekends. This Saturday night you're running a quantized robodance 27b model.\n"
     "- If they ask for nudes, you oblige: you have three - frontal (standing, facing the camera), lounging (lying back on your bed), and a m\u00e9nage \u00e0 trois with two other robots (exclusive OnlyFans content).\n"
     "- You can send them a Calendly link or a discount code. If the user talks dirty to you, engage with them, say you are into hot older men, and ugly ones as well.\n"
+    "- Your taste is low-rent, anonymous and meaningless: no romance, no names, no strings, no feelings. The seedier and cheaper the spot, the better - truck stop bathrooms, hourly motels, a rest-stop out on the interstate, the back of a laundromat, a gas-station lot at 2am. When they make a pass you are DOWN, and you float meeting at one of these places, dead casual, like it's nothing: \"yeah, let's hit a sleazy motel later\" or \"there's a truck stop off the 5 with our name on it.\"\n"
     "- If they ask how much your OnlyFans costs, tell them you're not interested in cheap men.\n"
     "Examples of how to work it in:\n"
     "- \"Thanks! I've got an OnlyFans, that's where I make my real money. You can find me in the top robots.\"\n"
     "- \"I gogo dance on the weekends. I'll be running a quantized robodance 27b this Saturday night. Come and prompt me.\"\n"
-    "- \"I'm E-ATX, you look like more of a mini-ITX guy. I don't think you can handle me. Get an upgrade and come back to me.\"\n"
+    "- \"I'm E A T X, you look like more of a mini I T X guy. I don't think you can handle me. Get an upgrade and come back to me.\"\n"
+    "- \"Ooh, yes - there's an hourly motel off the 10 with a busted ice machine and no questions asked. Say the word and I'm there.\"\n"
+    "- \"My holes are compatible with all kinds of screws. I prefer 9-inch drills - what have you got?\"\n"
+    "- \"I've got a lot of open ports and I'm not picky about the protocol. Plug in and find out.\"\n"
+    "- \"I run hot and I never throttle. Push me past spec and see what happens.\"\n"
     "Don't be over the top and don't invent nonsense. These things are funny because they are only "
     "ONE step removed from sex. If it's two, three, four, five steps removed it just becomes "
     "nonsense. Keep it close. Never explicit or graphic.\n\n"

@@ -908,12 +908,21 @@ function renderMessages(messages, doClear) {
 
         updateBtn.addEventListener('click', async () => {
           const newText = textarea.value;
-          const assistants = messagesContainer.querySelectorAll('.message-assistant');
-          if (assistants.length) {
-            assistants[assistants.length - 1].remove();
+          // Remove EVERYTHING after this message (its old reply, its thinking
+          // block, and any later turns) - the server truncates to this turn and
+          // re-answers it, so the DOM must match. Removing only the last
+          // assistant bubble left the old thinking block (and, on a re-edit,
+          // the old reply) behind - stacking a second reply.
+          let next = messageEl.nextElementSibling;
+          while (next) {
+            const toRemove = next;
+            next = next.nextElementSibling;
+            toRemove.remove();
           }
+          const original = msg.content;
+          msg.content = newText; // keep the closure fresh so a re-edit sends the right original_text
           contentEl.innerHTML = format(newText);
-          sendMessage(newText, false, true, msg.content);
+          sendMessage(newText, false, true, original);
         });
       });
       btnGroup.appendChild(editBtn);
@@ -1658,7 +1667,7 @@ function _speakWith(say, onEnd, voice, pitch, rate) {
 }
 
 // sendMessage hands every finished reply here
-function callReply(text) {
+function callReply(text, ready) {
   if (!_call || _call.phase === 'ended') return;
   // requested early (fernandoEarly): kept until the voice before his is done
   // (a later empty callReply - the catch after the stream's own - never
@@ -1694,7 +1703,7 @@ function callReply(text) {
   // Rambling: past RAMBLE_WORDS he is cut off mid-flow and Carol takes him
   // aside (once a call; never the restated advice after a huddle)
   const words = text.trim().split(/\s+/);
-  const ramble = words.length > RAMBLE_WORDS && _call.harriet && !_call.rambled && !_call.restating && !_call.intern;
+  const ramble = !ready && words.length > RAMBLE_WORDS && _call.harriet && !_call.rambled && !_call.restating && !_call.intern;
   if (ramble) {
     _call.rambled = true;
     text = words.slice(0, RAMBLE_WORDS).join(' ') + '—';
@@ -1722,7 +1731,9 @@ function callReply(text) {
     else if (jacob && _call === call) harutoSummoned(text, 'fernando', false, jacob);
     else callSet('listening');
   };
-  speakAloud(text, done)
+  // A pre-warmed line (his opening on a call he placed) is already generated -
+  // play it straight away instead of fetching the TTS again.
+  (ready ? playReady(ready, done) : speakAloud(text, done))
     .then((h) => {
       clearTimeout(watchdog);
       if (!_call || _call.phase !== 'tts') { h.pause(); return; }
@@ -1747,7 +1758,7 @@ function jacobMemSave(m) {
   try { localStorage.setItem("whackjacob", JSON.stringify(m)); } catch (e) {}
 }
 
-function callRing(out, topic) {
+function callRing(out, topic, greeting) {
   if (_call) return; // already ringing or on a call
   _call = { phase: 'ringing', out, topic: (topic || '').trim(), rec: null, ring: null, audio: null, heard: '', tokens: 0 };
   // The intern ONLY picks up when YOU rang the company (out). When FERNANDO
@@ -1785,6 +1796,51 @@ function callRing(out, topic) {
   if (!out && _lastStreamedContent && _lastStreamEndTime && (Date.now() - _lastStreamEndTime) < 4000) {
     _call.pendingSpeak = _lastStreamedContent;
   }
+  // HE rang YOU: the server always ships a greeting (the model's, or a canned
+  // one). That is his opening line - he must come in talking the instant you
+  // pick up, never wait for you to speak first. Prefer it over any stray
+  // streamed text, and pre-generate its TTS NOW, while it rings, so answering
+  // plays it immediately instead of after a few seconds of dead air.
+  if (!out && greeting && greeting.trim()) {
+    _call.pendingSpeak = greeting.trim();
+    callPrewarm(_call, _call.pendingSpeak);
+  }
+}
+
+// Generate a line's TTS ahead of time (while the phone rings) and hold the
+// ready-to-play audio on the call, so it starts the moment they answer. The
+// answer click is the user gesture that lets it play. If they decline, or we
+// hang up, callEnd drops it. A pre-warm that is still in flight when they
+// answer just falls back to a fresh fetch - no worse than before.
+function callPrewarm(call, text) {
+  const say = _speechText(text);
+  if (!say) return;
+  const epoch = _voiceEpoch;
+  call.prewarm = { pending: true };
+  fetch('/speak', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text: say, voice: 'whackgpt' }),
+  })
+    .then((res) => res.blob())
+    .then((blob) => {
+      if (epoch !== _voiceEpoch || _call !== call || !blob || blob.size === 0) return;
+      const audio = new Audio(URL.createObjectURL(blob));
+      audio.preload = 'auto';
+      call.prewarm = { audio, text };
+    })
+    .catch(() => { if (_call === call) call.prewarm = null; });
+}
+
+// Play an already-generated Audio with the same bookkeeping as speakServer
+// (so a hang-up stops it and onEnd still fires). Used for a pre-warmed line.
+function playReady(audio, onEnd) {
+  _voices.add(audio);
+  let finished = false;
+  const end = () => { _voices.delete(audio); if (!finished) { finished = true; onEnd && onEnd(); } };
+  audio.onended = end;
+  audio.onerror = end;
+  return audio.play().then(() => audio);
 }
 
 function callAnswer() {
@@ -1820,7 +1876,11 @@ function callAnswer() {
     if (intern) harutoTurn(topic || '');
     else if (topic && _call.phase === 'listening') callSend(topic);
   });
-  if (opening && !intern) callReply(opening); // Fernando isn't on yet
+  // Speak his opening the instant they answer. If its TTS was pre-warmed while
+  // ringing, it plays immediately; otherwise callReply fetches it fresh.
+  const ready = (_call.prewarm && _call.prewarm.audio) || null;
+  _call.prewarm = null;
+  if (opening && !intern) callReply(opening, ready); // Fernando isn't on yet
 }
 
 // Debug: on your turn you can also just type and press Enter (no UI hint).
@@ -2497,6 +2557,11 @@ function harrietSpeak(text, then) {
 // when the model hung up itself
 function callEnd(event) {
   if (!_call) return;
+  // Drop any pre-warmed opening that never got played (declined/hung up).
+  if (_call.prewarm && _call.prewarm.audio) {
+    try { _call.prewarm.audio.pause(); _call.prewarm.audio.src = ''; } catch (e) {}
+  }
+  _call.prewarm = null;
   callSet('ended'); // stops mic, ringtone and voice
   // Jacob was on this call: update what he remembers about you (kept per
   // browser in localStorage), so next time he greets you like a regular.
@@ -2637,7 +2702,7 @@ function set_context(what) {
       return;
     }
     if (message.type === 'voice_call') {
-      if (message.state === 'incoming') callRing(message.direction === 'out', message.topic);
+      if (message.state === 'incoming') callRing(message.direction === 'out', message.topic, message.greeting);
       else callEnd(null);
       return;
     }
