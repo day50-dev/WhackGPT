@@ -5873,8 +5873,20 @@ def _shared_transcript(uid):
     if not raw:
         return None
     rows = [json.loads(html.unescape(x.decode())) for x in raw][::-1]
-    msgs = [r for r in rows
-            if r.get("role") in ("user", "assistant") and str(r.get("content", "")).strip()]
+
+    def _showable(r):
+        if r.get("role") not in ("user", "assistant"):
+            return False
+        c = str(r.get("content", "")).strip()
+        if not c:
+            return False
+        # Skip tool-call / tool-result plumbing that gets stored as a dict-repr
+        # string on an assistant row - it's internal structure, not conversation.
+        if c[0] in "{[" and ("tool_call_id" in c or "'role'" in c or '"role"' in c):
+            return False
+        return True
+
+    msgs = [r for r in rows if _showable(r)]
     if not msgs:
         return None
     parts = []
