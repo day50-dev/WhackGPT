@@ -5847,6 +5847,84 @@ class NoCacheStatic(StaticFiles):
         return response
 
 
+def _shared_uid(request):
+    """The conversation id from a share link. Accepts ?c=/chat=/id=/s=<uid>, or a
+    bare ?<uid>. Sanitized to a plain token so it can't be used to escape the key
+    namespace or inject markup."""
+    qp = request.query_params
+    for k in ("c", "chat", "id", "s"):
+        v = qp.get(k)
+        if v:
+            break
+    else:
+        raw = request.url.query
+        v = raw if (raw and "=" not in raw) else None
+    if not v:
+        return None
+    v = re.sub(r"[^0-9A-Za-z]", "", v)[:64]
+    return v or None
+
+
+def _shared_transcript(uid):
+    """(messages, html) for a shared conversation, or None if there's nothing to
+    show. The html is the transcript as plain, escaped markup so a JS-free scraper
+    reading the raw page gets the real content."""
+    raw = rds.lrange(f"sess:{uid}", 0, -1)
+    if not raw:
+        return None
+    rows = [json.loads(html.unescape(x.decode())) for x in raw][::-1]
+    msgs = [r for r in rows
+            if r.get("role") in ("user", "assistant") and str(r.get("content", "")).strip()]
+    if not msgs:
+        return None
+    parts = []
+    for r in msgs:
+        who = "User" if r["role"] == "user" else "WhackGPT"
+        cls = "shared-user" if r["role"] == "user" else "shared-bot"
+        text = html.escape(str(r.get("content", "")).strip())
+        parts.append(
+            f'<div class="shared-msg {cls}"><span class="shared-who">{who}</span>'
+            f'<div class="shared-text">{text}</div></div>'
+        )
+    return msgs, "".join(parts)
+
+
+@app.get("/")
+async def root(request: Request):
+    """Serve the app. For a share link (?c=<uid>) also pre-render the conversation
+    into the HTML server-side, so link-unfurlers and JS-free AI scrapers - which
+    never see the hash or run the client - still read the real content. Humans with
+    JS get the normal live app: the injected block lives inside #messagesContainer,
+    which the client clears the moment it loads the chat."""
+    from fastapi.responses import HTMLResponse
+    with open(os.path.join("fe", "index.html"), encoding="utf-8") as f:
+        page = f.read()
+    uid = _shared_uid(request)
+    if uid:
+        rendered = _shared_transcript(uid)
+        if rendered:
+            msgs, body = rendered
+            first_user = next((m for m in msgs if m["role"] == "user"), msgs[0])
+            snippet = re.sub(r"\s+", " ", str(first_user.get("content", ""))).strip()[:140]
+            title = html.escape(snippet or "A WhackGPT conversation")
+            block = (
+                '<section class="shared-transcript" id="prerender">'
+                '<h1>A WhackGPT conversation</h1>' + body + '</section>'
+            )
+            page = page.replace(
+                '<div class="messages" id="messagesContainer">',
+                '<div class="messages" id="messagesContainer">' + block, 1)
+            page = page.replace("<title>WhackGPT</title>",
+                                f"<title>{title} - WhackGPT</title>", 1)
+            page = re.sub(r'(<meta name="description" content=")[^"]*(">)',
+                          lambda m: m.group(1) + title + m.group(2), page, count=1)
+            page = re.sub(r'(<meta property="og:description" content=")[^"]*(">)',
+                          lambda m: m.group(1) + title + m.group(2), page, count=1)
+    resp = HTMLResponse(page)
+    resp.headers["Cache-Control"] = "no-cache"
+    return resp
+
+
 app.mount("/", NoCacheStatic(directory="fe", html=True), name="static")
 
 # Startup banner. The art lives in logo.txt, which is NOT committed to git,

@@ -2418,3 +2418,32 @@ textarea {
   padding-left: 3px; transition: background 0.15s;
 }
 .yt-preview:hover .yt-play { background: #ff0000; }
+
+/* Server-pre-rendered transcript for a shared ?c= link. It lives inside
+   #messagesContainer so the client wipes it the instant it loads the live chat;
+   it exists for link unfurlers and JS-free scrapers (and the brief pre-load
+   flash), so it only needs to be legible. */
+.shared-transcript {
+  max-width: 48rem;
+  margin: 0 auto;
+  padding: 1rem;
+}
+.shared-transcript h1 {
+  font-size: 1rem;
+  color: var(--text-secondary);
+  margin: 0 0 1rem;
+}
+.shared-msg {
+  margin: 0 0 0.9rem;
+}
+.shared-who {
+  display: block;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  margin-bottom: 0.15rem;
+}
+.shared-text {
+  white-space: pre-wrap;
+  color: var(--text-primary);
+}

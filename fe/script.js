@@ -23,7 +23,24 @@ var _user = _cookieUser() || (function () {
   _setCookieUser(u);
   return u;
 })();
-var _uid = window.location.hash.slice(1) || null,
+// A share link carries the conversation id as a query param (?c=<uid>) rather
+// than a hash, so the server receives it and a JS-free scraper gets real content.
+// Internally the app stays hash-based: if we arrived via ?c=, adopt it and move
+// it into the hash so the rest of the app works and the address bar is clean.
+function _sharedUidFromUrl() {
+  const p = new URLSearchParams(window.location.search);
+  let u = p.get("c") || p.get("chat") || p.get("id") || p.get("s");
+  if (!u) {
+    const raw = window.location.search.replace(/^\?/, "");
+    if (raw && raw.indexOf("=") === -1) u = raw;
+  }
+  return u ? u.replace(/[^0-9A-Za-z]/g, "").slice(0, 64) : null;
+}
+var _uid = window.location.hash.slice(1) || _sharedUidFromUrl() || null;
+if (!window.location.hash.slice(1) && _uid && window.location.search) {
+  try { history.replaceState(null, "", window.location.pathname + "#" + _uid); } catch (e) {}
+}
+var
   topicMap = {},
   _lastStreamedContent = null,
   _lastStreamEndTime = 0, // when the last SSE stream finished
@@ -171,9 +188,11 @@ const share = {
     return window.location.origin + window.location.pathname;
   },
   chatUrl() {
-    // the current chat: same page but keep the hash so the session id travels
+    // the current chat as a QUERY param (?c=), not a hash: the server receives it
+    // and pre-renders the conversation so a shared link works for link unfurlers
+    // and JS-free AI scrapers, not just browsers that run our script.
     const base = share.pageUrl();
-    return _uid ? base + "#" + _uid : base;
+    return _uid ? base + "?c=" + _uid : base;
   },
   copy(text, done) {
     const ok = () => { if (done) done(); };
