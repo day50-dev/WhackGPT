@@ -31,7 +31,7 @@ rds = redis.Redis(host="localhost", port=6379, db=0)
 
 _topicList = "convos"
 _topicTs = "convos_ts"
-_model = ";caps=text,tools;glm*blit"
+_model = "blit"
 
 # Fire-and-forget work (e.g. titling a new chat) must not delay the response
 # stream. Keep a strong ref so the task isn't garbage collected mid-flight.
@@ -589,9 +589,21 @@ def generate_summary(text, max_length=30):
         # room to finish; it runs in the background, so a long wait is fine.
         response = httpx.post(f"{DYVA_API_BASE}/chat/completions", json=payload, headers=headers, timeout=180.0)
         result = response.json()
-        subject = result["choices"][0]["message"]["content"]
+        subject = result["choices"][0]["message"]["content"] or ""
+        # _model is a reasoning model: it leaks chain-of-thought into the
+        # content (sometimes thousands of chars, sometimes raw <think> blocks).
+        # Keep only what follows the last </think>, drop any remaining think
+        # markup, then take the first non-empty line - the title is one line.
+        if "</think>" in subject:
+            subject = subject.rsplit("</think>", 1)[-1]
+        subject = re.sub(r'<think>.*?</think>', '', subject, flags=re.S)
+        subject = re.sub(r'</?think>', '', subject, flags=re.I)
         subject = re.sub(r'\s*\([^)]*\)', '', subject)
-        subject = subject.strip(' "\'')
+        lines = [ln.strip() for ln in subject.splitlines() if ln.strip()]
+        subject = lines[0] if lines else ""
+        # Strip surrounding quotes/markdown emphasis and hard-cap the length so
+        # a run-on line can never reach the sidebar.
+        subject = subject.strip(' "\'*`#').strip()[:60]
         # Treat an empty title as a failure (so summarize() keeps the
         # provisional title instead of clobbering it with "").
         return subject if subject else None
@@ -3385,6 +3397,34 @@ _FAKE_IMAGE_REF_RE = re.compile(
 )
 
 
+def _broadcast_thinking(uid, state, tokens=0, sender=None):
+    """Tell other viewers of a shared chat that the assistant is working.
+
+    The tab that sent the message gets the reply live over its SSE stream, but
+    anyone who opens (or reconnects to) the chat mid-generation only has the
+    session channel, which otherwise stays silent until the finished message is
+    published. During a long thinking phase that silence looks like a failed
+    response. So we mirror the thinking state onto the channel: a 'start'/
+    'thinking' event (with a running token count) while the model works, and
+    'done' when it stops. We tag it with the sender who started the generation
+    so THAT tab ignores it - it has the real stream and recovers from history,
+    and showing the indicator there just strands a phantom 'Thinking...' box.
+    state is 'start' | 'thinking' | 'done'."""
+    try:
+        if state == "done":
+            rds.delete(f"thinking_tokens:{uid}")
+            rds.delete(f"thinking_sender:{uid}")
+        else:
+            rds.setex(f"thinking_tokens:{uid}", 300, int(tokens))
+            if sender:
+                rds.setex(f"thinking_sender:{uid}", 300, sender)
+        rds.publish(f"sess:{uid}", json.dumps(
+            {"type": "thinking", "state": state, "tokens": int(tokens),
+             "uid": uid, "sender": sender or ""}))
+    except Exception:
+        pass
+
+
 @app.post("/chat")
 async def chat(data: dict, request: Request):
     isFirst = not data.get("uid")
@@ -3705,11 +3745,16 @@ async def chat(data: dict, request: Request):
             ran_tools = set()  # (name, args) already run this turn
             allReasoning = ''  # thinking tokens across all passes (saved so they
                               # persist across a refresh, matching the live block)
+            _think_bc_len = 0  # chars of reasoning at the last channel broadcast
             # Shared space: mark this conversation as "assistant is generating"
             # so a non-owner can beat the response (their text becomes the
             # assistant's reply and this output is discarded). TTL is a safety
             # net if the stream is interrupted before cleanup.
             rds.set(f"generating:{uid}", "1", ex=300)
+            # Let other viewers know a reply is coming (see _broadcast_thinking).
+            # The tab that started this generation is tagged so it skips its own.
+            _gen_sender = data.get("user")
+            _broadcast_thinking(uid, "start", 0, _gen_sender)
             # a beat belongs to ONE generation - a stale flag from an earlier
             # one would discard every reply from here on
             rds.delete(f"beaten:{uid}")
@@ -3761,6 +3806,13 @@ async def chat(data: dict, request: Request):
                                     ttlResponse += content
                                 if reasoning:
                                     allReasoning += reasoning
+                                    # Mirror the growing thinking state onto the
+                                    # channel for other viewers, throttled to
+                                    # roughly every ~40 tokens so we don't flood
+                                    # redis with a publish per chunk.
+                                    if len(allReasoning) - _think_bc_len >= 160:
+                                        _think_bc_len = len(allReasoning)
+                                        _broadcast_thinking(uid, "thinking", max(1, len(allReasoning) // 4), _gen_sender)
                                 if content or reasoning:
                                     emitted = True
 
@@ -3812,6 +3864,7 @@ async def chat(data: dict, request: Request):
                 if rds.get(f"beaten:{uid}"):
                     rds.delete(f"generating:{uid}")
                     rds.delete(f"beaten:{uid}")
+                    _broadcast_thinking(uid, "done")
                     return
 
                 if not tool_calls:
@@ -4102,6 +4155,7 @@ async def chat(data: dict, request: Request):
             # landed after the last check doesn't poison the next reply.
             rds.delete(f"generating:{uid}")
             rds.delete(f"beaten:{uid}")
+            _broadcast_thinking(uid, "done")
 
         return StreamingResponse(generate(), media_type="text/event-stream", headers={"X-Accel-Buffering": "no"})
 
@@ -5786,9 +5840,24 @@ async def stream_channel(websocket: WebSocket, what: str):
     try:
         # replay a ring that went out before this browser subscribed
         if what.startswith("sess:"):
-            pending = rds.get("ring:" + what[5:])
+            sid = what[5:]
+            pending = rds.get("ring:" + sid)
             if pending:
                 await websocket.send_text(pending.decode() if isinstance(pending, bytes) else pending)
+            # If a reply is being generated right now, replay the thinking state
+            # so a browser that just opened (or reconnected to) the chat shows
+            # the live indicator instead of a blank gap (see _broadcast_thinking).
+            if rds.get(f"generating:{sid}"):
+                tok = rds.get(f"thinking_tokens:{sid}")
+                try:
+                    tok = int(tok) if tok else 0
+                except Exception:
+                    tok = 0
+                snd = rds.get(f"thinking_sender:{sid}")
+                snd = snd.decode() if isinstance(snd, bytes) else (snd or "")
+                await websocket.send_text(json.dumps(
+                    {"type": "thinking", "state": "start", "tokens": tok,
+                     "uid": sid, "sender": snd}))
         async for message in pubsub.listen():
             if message["type"] == "message":
                 data = message["data"].decode("utf-8")
@@ -6006,6 +6075,23 @@ async def root(request: Request):
     resp = HTMLResponse(page)
     resp.headers["Cache-Control"] = "no-cache"
     return resp
+
+
+@app.websocket("/{_stray:path}")
+async def _ws_catchall(websocket: WebSocket):
+    """Close stray websocket connections cleanly.
+
+    The StaticFiles mount below matches websocket scopes too, but StaticFiles
+    only speaks HTTP - a websocket to any path with no real handler (a bot, a
+    scanner, a stale client) fell through to it and tripped
+    `assert scope["type"] == "http"`, crashing the ASGI task with a traceback.
+    This catch-all sits just before the mount so those connections are closed
+    with a policy-violation code instead. The real websocket routes (/tts,
+    /ws/channel/{id}, /ws/topics) are registered earlier and still win."""
+    try:
+        await websocket.close(code=1008)
+    except Exception:
+        pass
 
 
 app.mount("/", NoCacheStatic(directory="fe", html=True), name="static")

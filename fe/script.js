@@ -49,7 +49,8 @@ var
   _droppedEchoes = [], // echo contents we just dropped (double-echo guard)
   _gameRendered = new Set(), // tool_call_ids whose board is already in the flow
   _pendingUserText = [],
-  _geo = null; // the caller's resolved location (from /geo/{uid}), shown by each user message
+  _geo = null, // the caller's resolved location (from /geo/{uid}), shown by each user message
+  _geoUid = null; // which chat _geo belongs to (so switching chats re-fetches it)
 
 // Generated images used to be stored as a bare hash and assumed to be PNG.
 // They now carry their real extension, so accept both spellings.
@@ -680,6 +681,7 @@ function createNewChat() {
 function loadChat(chatId) {
   _uid = chatId;
   set_context(_uid); // Update the context with the chat ID
+  clearLiveThinking(); // drop any stale indicator from the chat we're leaving
 
   fetch(`/history/${chatId}`)
     .then((response) => response.json())
@@ -1001,6 +1003,47 @@ function renderMessages(messages, doClear) {
   messagesContainer.scrollTop = messagesContainer.scrollHeight;
 }
 
+// Live "thinking" indicator for a barging viewer: someone who opened or
+// reconnected to a shared chat while the assistant is mid-reply has no SSE
+// stream, only the session channel. The server mirrors the thinking state onto
+// that channel (type:'thinking'), so we show a live indicator here instead of a
+// blank gap that looks like the model failed to respond. The owner's own tab
+// has the real stream and ignores these events.
+var _liveThinkEl = null, _liveThinkTimer = null;
+
+function showLiveThinking(tokens) {
+  if (_streamActive) return; // our own tab already renders the real block
+  // If a history load (innerHTML="") detached the node, drop the stale ref so
+  // the next tick re-appends it.
+  if (_liveThinkEl && !_liveThinkEl.isConnected) _liveThinkEl = null;
+  if (!_liveThinkEl) {
+    _liveThinkEl = document.createElement("div");
+    _liveThinkEl.classList.add("thinking-block");
+    _liveThinkEl.innerHTML =
+      '<div class="thinking-bar">' +
+      '<span class="thinking-label">Thinking...</span>' +
+      '<span class="thinking-tokens">0 tokens</span>' +
+      '</div>';
+    messagesContainer.appendChild(_liveThinkEl);
+    messagesContainer.scrollTop = messagesContainer.scrollHeight;
+  } else if (messagesContainer.lastElementChild !== _liveThinkEl) {
+    // keep it pinned to the bottom so a late tick can't leave it mid-thread
+    messagesContainer.appendChild(_liveThinkEl);
+  }
+  const t = _liveThinkEl.querySelector('.thinking-tokens');
+  if (t && tokens) t.textContent = tokens + ' tokens';
+  // Watchdog: if the stream dies with no 'done' and no final message, don't
+  // leave a phantom "thinking" up forever.
+  clearTimeout(_liveThinkTimer);
+  _liveThinkTimer = setTimeout(clearLiveThinking, 90000);
+}
+
+function clearLiveThinking() {
+  clearTimeout(_liveThinkTimer);
+  _liveThinkTimer = null;
+  if (_liveThinkEl) { _liveThinkEl.remove(); _liveThinkEl = null; }
+}
+
 // Rebuild the thinking block from saved reasoning tokens (so it persists
 // across a refresh, matching the live behavior). Shown collapsed; the
 // token count is an estimate (the live count is per-chunk).
@@ -1029,6 +1072,25 @@ function makeThinkingBlock(reasoning) {
   return thinkingEl;
 }
 
+// A sidebar title must be a single short line. Reasoning-model title
+// generation sometimes leaks its whole chain-of-thought (thousands of chars,
+// multiple paragraphs, stray <think> markers) into the stored title. Collapse
+// to the first meaningful line, hard-cap it, and render INLINE markdown only -
+// no block elements - so it can never wrap to multiple lines regardless of
+// what got stored. (The CSS already nowrap/ellipsis-truncates the one line.)
+function formatTitle(title) {
+  let t = String(title || "");
+  if (t.indexOf("</think>") !== -1) t = t.split("</think>").pop();
+  t = t.replace(/<\/?think>/gi, "");
+  t = t.split(/\r?\n/).map((s) => s.trim()).find(Boolean) || t.trim();
+  t = t.slice(0, 80);
+  try {
+    return marked.parseInline ? marked.parseInline(t) : t.replace(/[<>&]/g, "");
+  } catch (e) {
+    return t.replace(/[<>&]/g, "");
+  }
+}
+
 function topicItemEl(id, title, ts) {
   const topicItem = document.createElement("div");
   topicItem.classList.add("topic-item");
@@ -1040,7 +1102,7 @@ function topicItemEl(id, title, ts) {
 
   const titleEl = document.createElement("span");
   titleEl.className = "topic-title";
-  titleEl.innerHTML = format(title);
+  titleEl.innerHTML = formatTitle(title);
   topicItem.appendChild(titleEl);
 
   topicItem.addEventListener("click", () => loadChat(id));
@@ -2604,14 +2666,20 @@ function applyGeoToFooters() {
 }
 
 function fetchGeo(uid) {
-  if (!uid || (_geo && _geo.label)) { applyGeoToFooters(); return; }
+  if (!uid) return;
+  // Geo is per-conversation, not per-browser: each chat resolves to the
+  // location of whoever started it. Caching one _geo across chats stamped the
+  // first chat's city (e.g. the owner's own) onto every chat opened after -
+  // including other people's shared chats. Re-fetch whenever the chat changes.
+  if (uid === _geoUid) { applyGeoToFooters(); return; }
+  _geoUid = uid;
+  _geo = null; // drop the previous chat's location until this fetch lands
   fetch('/geo/' + uid)
     .then((r) => r.json())
     .then((g) => {
-      if (g && g.label) {
-        _geo = g;
-        applyGeoToFooters();
-      }
+      if (uid !== _geoUid) return; // the chat changed while we were fetching
+      _geo = (g && g.label) ? g : null;
+      applyGeoToFooters();
     })
     .catch(() => {});
 }
@@ -2672,6 +2740,17 @@ function set_context(what) {
   ws_current = _ws("channel/" + _uid);
   ws_current.onmessage = (event) => {
     const message = JSON.parse(event.data);
+    if (message.type === 'thinking') {
+      // The assistant is working on a reply. If THIS tab started it (sender is
+      // us), ignore it: we have our own SSE stream and recover from history on
+      // reconnect, so showing the indicator here only strands a phantom box.
+      if (message.state === 'done' || (message.sender && message.sender === _user)) {
+        clearLiveThinking();
+        return;
+      }
+      showLiveThinking(message.tokens || 0);
+      return;
+    }
     if (message.type === 'image_pending') {
       _showImagePlaceholder();
       Hangout.presentPending();
@@ -2754,6 +2833,10 @@ function set_context(what) {
       if (target) removeReferences(target);
       return;
     }
+    // Any real conversation row (a new question OR the reply) supersedes the
+    // live "thinking" indicator - clearing on user rows too stops it stranding
+    // above the next question when someone barges in.
+    if (message.role === 'user' || message.role === 'assistant') clearLiveThinking();
     if (message.role === 'user') {
       const i = _pendingUserText.indexOf(message.content);
       if (i !== -1) {
