@@ -19,7 +19,7 @@ import httpx
 import games
 from redis.asyncio import Redis as ioredis
 from fastapi import FastAPI, WebSocket, UploadFile, File, Request
-from fastapi.responses import JSONResponse, StreamingResponse, Response
+from fastapi.responses import JSONResponse, StreamingResponse, Response, FileResponse
 from fastapi.staticfiles import StaticFiles
 
 DEFAULT_DSM_TTS_VOICE_REPO = "kyutai/tts-voices"
@@ -31,7 +31,7 @@ rds = redis.Redis(host="localhost", port=6379, db=0)
 
 _topicList = "convos"
 _topicTs = "convos_ts"
-_model = "blit"
+_model = "glm*blit"
 
 # Fire-and-forget work (e.g. titling a new chat) must not delay the response
 # stream. Keep a strong ref so the task isn't garbage collected mid-flight.
@@ -611,6 +611,7 @@ def add_to_session(sess, row=None):
         row = _route_inline_think(row)
         rds.lpush(key, json.dumps(row))
         rds.publish(key, json.dumps(row))
+        _wall_index_add(sess, row.get("content") if isinstance(row, dict) else None)
 
     return list(
         map(lambda x: json.loads(html.unescape(x.decode())), rds.lrange(key, 0, -1))
@@ -3666,6 +3667,9 @@ async def chat(data: dict, request: Request):
     owner = owner.decode() if owner else None
     if (
         sender and owner and owner != sender
+        and data.get("barge")  # only an explicit orange-input barge beats - a
+                               # non-owner typing in the NORMAL box is just chatting,
+                               # not playing Human-v-AI (they don't "beat the model")
         and rds.get(f"generating:{uid}")
         and not rds.get(f"beaten:{uid}")  # already beaten - first joiner wins
         and data.get("text") and not data.get("text").startswith("/")
@@ -5833,11 +5837,15 @@ BREAKROOM_CAST = {
 
 BREAKROOM_SCENE = (
     "The Force Majeure staff are on their break - off the phones, no customer on the "
-    "line, just coworkers hanging out in the back room. You are chatting with the "
-    "others. Things customers have been bringing in lately: {topics}. Refer to "
-    "whatever grabs you, the way coworkers do about whatever walks through the door. "
-    "Write only the words you say out loud - one or two short spoken sentences. No "
-    "narration, no quotation marks, no speaker label."
+    "line. All four of you - Fernando, Jacob, Carol and Daddy - are hanging out in the "
+    "back room TOGETHER, right now, in the same room. Nobody is away, on a call, or "
+    "coming back later - everyone is already here. You are chatting with the others, "
+    "and you RESPOND to the last thing a coworker just said - react to them, bounce off "
+    "it, needle them - do not start a fresh unrelated thought and do not talk about a "
+    "coworker as if they are absent. Things customers have been bringing in lately: "
+    "{topics}. Refer to whatever grabs you, the way coworkers do about whatever walks "
+    "through the door. Write only the words you say out loud - one or two short spoken "
+    "sentences. No narration, no quotation marks, no speaker label."
 )
 BREAKROOM_REFUSE = (
     "A customer has wandered into the staff break room and is trying to talk to you. "
@@ -5877,7 +5885,7 @@ def breakroom_messages(who, transcript, mode="line"):
     mode: line | refuse | react."""
     _name, _img, persona = BREAKROOM_CAST[who]
     if who == "carol":
-        persona = harriet_system(fernando=True, jacob=True)
+        persona = harriet_system(fernando=True, jacob=True) + "\n\n" + BREAKROOM_CAROL_DRUNK
     scene = (BREAKROOM_SCENE.format(topics="; ".join(_breakroom_topics()))
              if mode == "line" else
              BREAKROOM_REFUSE if mode == "refuse" else BREAKROOM_REACT)
@@ -5909,11 +5917,59 @@ def breakroom_messages(who, transcript, mode="line"):
                     "about the interruption.")
         msgs.append({"role": "user", "content": turn})
     else:
-        msgs.append({"role": "user", "content": "(your turn - say your line)"})
+        me = BREAKROOM_CAST[who][0]
+        others = [v[0] for k, v in BREAKROOM_CAST.items() if k != who]
+        last = next((r for r in reversed(transcript or []) if (r.get("text") or "").strip()), None)
+        if last:
+            who_said = BREAKROOM_CAST.get(last.get("who"), (last.get("who") or "",))[0]
+            msgs.append({"role": "user", "content": (
+                f"You are {me}, in the break room with {', '.join(others)} - all of you "
+                f"are here together right now. {who_said} just said that. Respond to it "
+                f"directly, in character, one or two short spoken sentences. Say something "
+                f"NEW - do NOT repeat or echo what was just said, and do NOT reuse their "
+                f"sentence with the names swapped. Take the conversation somewhere "
+                f"different, add your own angle.")})
+        else:
+            msgs.append({"role": "user", "content": (
+                f"You are {me}, in the break room with {', '.join(others)} - all of you "
+                f"are here together. Kick off the break-room chat, in character, one or "
+                f"two short spoken sentences.")})
     return msgs
 
 
+BREAKROOM_CAROL_DRUNK = (
+    "Right now you are DRUNK. You've been drinking on the job, and on break you're "
+    "several in - loose, overly honest, your filter gone. Slur or run words together "
+    "sometimes, trail off, get maudlin or a little belligerent, overshare, lose your "
+    "train of thought mid-sentence. You are a cheerful mess who thinks she's fine."
+)
+
 BREAKROOM_MAX = 700  # a break-room line can't run longer than this (chars)
+
+# Reject a line that just parrots a recent one (the model loves to echo the
+# previous speaker with the names swapped). Compare on content words with the
+# cast names removed, so "I'm not interested, Fernando" vs "...Jacob" collide.
+_BR_NAME_WORDS = {"fernando", "jacob", "carol", "daddy"}
+
+
+def _br_words(s):
+    s = re.sub(r"[^a-z0-9 ]+", " ", (s or "").lower())
+    return [t for t in s.split() if t not in _BR_NAME_WORDS and len(t) > 1]
+
+
+def _too_similar(text, transcript):
+    a = set(_br_words(text))
+    if len(a) < 2:
+        return False
+    for row in (transcript or [])[-6:]:
+        b = set(_br_words(row.get("text")))
+        if not b:
+            continue
+        inter = len(a & b)
+        union = len(a | b)
+        if union and inter / union >= 0.7:  # near-identical content
+            return True
+    return False
 
 
 def _truncate_line(text, limit=BREAKROOM_MAX):
@@ -5994,7 +6050,7 @@ async def breakroom_line_endpoint(data: dict):
         except Exception as e:
             print(f"breakroom: {who} stream failed: {e}")
         text = _clean_breakroom("".join(buf))
-        if _bad_line(text, who):
+        if _bad_line(text, who) or (mode == "line" and _too_similar(text, transcript)):
             yield json.dumps({"t": "bad"}) + "\n"
         else:
             yield json.dumps({"t": "done", "text": text}) + "\n"
@@ -6351,6 +6407,122 @@ async def websocket_endpoint(websocket: WebSocket):
     await websocket.accept()
     _track_ws()
     await stream_channel(websocket, _topicList)
+
+
+# ---- The Wall: a full-screen gallery of every generated image, each tile
+# linking back to the conversation it came from. Images live in fe/images as
+# flat hex-id files; a redis hash maps filename -> the uid that made it, filled
+# incrementally as images are generated plus a one-time backfill of history. ----
+WALL_IMG_TOOLS = {"generate_image", "edit_image", "uncensored_edit", "draw_svg"}
+_IMG_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\.(png|jpe?g|webp|svg)$", re.I)
+THUMB_DIR = "image_thumbs"  # outside fe/ so the static mount never serves raw thumbs
+
+
+def _wall_index_add(uid, content):
+    """Record filename -> uid when an image row is stored (called from
+    add_to_session). Cheap: one hset for an image tool row, nothing otherwise."""
+    try:
+        if isinstance(content, dict) and content.get("name") in WALL_IMG_TOOLS:
+            fn = content.get("content")
+            if isinstance(fn, str) and _IMG_NAME_RE.match(fn) and os.path.exists(f"fe/images/{fn}"):
+                rds.hset("wall:img2uid", fn, uid)
+    except Exception:
+        pass
+
+
+def _wall_backfill():
+    """One-time scan of every session to map the images generated before the
+    wall existed. Guarded by a flag so it runs at most once."""
+    if rds.get("wall:backfilled"):
+        return
+    try:
+        for key in rds.scan_iter("sess:*", count=300):
+            k = key.decode() if isinstance(key, (bytes, bytearray)) else key
+            uid = k.split("sess:", 1)[-1]
+            try:
+                raw = rds.lrange(key, 0, -1)
+            except Exception:
+                continue
+            for item in raw:
+                try:
+                    row = json.loads(html.unescape(item.decode() if isinstance(item, (bytes, bytearray)) else item))
+                except Exception:
+                    continue
+                if isinstance(row, dict):
+                    _wall_index_add(uid, row.get("content"))
+        rds.set("wall:backfilled", "1")
+    except Exception as e:
+        print(f"wall backfill failed: {e}")
+
+
+def _make_thumb(src, thumb):
+    """Shrink `src` to a <=400px webp at `thumb` (ImageMagick, ffmpeg fallback)."""
+    tmp = thumb + ".tmp.webp"
+    try:
+        subprocess.run(["convert", src, "-thumbnail", "400x400>", "-quality", "72", tmp],
+                       check=True, capture_output=True, timeout=30)
+    except Exception:
+        subprocess.run(["ffmpeg", "-nostdin", "-y", "-v", "error", "-i", src,
+                        "-vf", "scale='min(400,iw)':-1", tmp], check=True, capture_output=True, timeout=30)
+    os.replace(tmp, thumb)
+
+
+@app.get("/thumbnail/{name}")
+async def thumbnail(name: str):
+    """Lazy, cached webp thumbnail for a generated image. Serves the cached
+    thumb if present, else makes it on demand. SVGs are served as-is (vector)."""
+    if not _IMG_NAME_RE.match(name):
+        return Response(status_code=404)
+    src = f"fe/images/{name}"
+    if not os.path.exists(src):
+        return Response(status_code=404)
+    if name.lower().endswith(".svg"):
+        return FileResponse(src, media_type="image/svg+xml",
+                            headers={"Cache-Control": "public, max-age=86400"})
+    os.makedirs(THUMB_DIR, exist_ok=True)
+    thumb = f"{THUMB_DIR}/{name}.webp"
+    try:
+        if not (os.path.exists(thumb) and os.path.getmtime(thumb) >= os.path.getmtime(src)):
+            await asyncio.to_thread(_make_thumb, src, thumb)
+    except Exception as e:
+        print(f"thumbnail {name} failed: {e}")
+    if os.path.exists(thumb):
+        return FileResponse(thumb, media_type="image/webp",
+                            headers={"Cache-Control": "public, max-age=604800"})
+    return FileResponse(src)  # fallback: the original
+
+
+@app.get("/wall")
+async def wall(limit: int = 500):
+    """The wall feed: {images:[{id, uid}]}, newest first by file mtime."""
+    await asyncio.to_thread(_wall_backfill)
+    try:
+        m = rds.hgetall("wall:img2uid")
+    except Exception:
+        m = {}
+    # Only surface images whose conversation still exists. Deleting a chat
+    # drops it from the topic list (_topicList), so a uid missing from there is
+    # a "deleted" chat - its images must not show on the wall (tapping one would
+    # open nothing).
+    try:
+        live = {u.decode() if isinstance(u, (bytes, bytearray)) else u
+                for u in (rds.hkeys(_topicList) or [])}
+    except Exception:
+        live = None
+    items = []
+    for fn_b, uid_b in (m or {}).items():
+        fn = fn_b.decode() if isinstance(fn_b, (bytes, bytearray)) else fn_b
+        uid = uid_b.decode() if isinstance(uid_b, (bytes, bytearray)) else uid_b
+        if live is not None and uid not in live:
+            continue  # chat deleted - hide its images from the wall
+        try:
+            mt = os.path.getmtime(f"fe/images/{fn}")
+        except OSError:
+            continue  # file deleted - skip
+        items.append((mt, fn, uid))
+    items.sort(reverse=True)
+    items = items[:max(1, min(limit, 1000))]
+    return JSONResponse({"images": [{"id": fn, "uid": uid} for _, fn, uid in items]})
 
 
 @app.get("/images/")

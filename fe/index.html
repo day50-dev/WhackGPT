@@ -19,10 +19,10 @@
   <meta name="twitter:title" content="WhackGPT">
   <meta name="twitter:description" content="The AI that gives terrible advice with total confidence.">
   <meta name="twitter:image" content="https://www.whackgpt.com/og.jpg">
-  <link rel="stylesheet" href="styles.css?105">
+  <link rel="stylesheet" href="styles.css?107">
   <link rel="stylesheet" href="code-window.css?1">
   <link rel="stylesheet" href="gameroom.css?14">
-  <link rel="stylesheet" href="breakroom.css?3">
+  <link rel="stylesheet" href="breakroom.css?4">
   <link rel="stylesheet" href="hangout.css?31">
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
   <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
@@ -32,6 +32,7 @@
     <aside class="sidebar">
       <div class="new-chat">
         <button id="newChatBtn"><i class="fas fa-plus"></i> New Chat</button>
+        <button id="wallBtn" title="The Wall - every image ever generated"><i class="fas fa-border-all"></i> Wall</button>
       </div>
       <div class="topic" id="topicList"></div>
       <div class="settings">
@@ -194,11 +195,25 @@
       <p class="store-lb-note">Spend the Đ you earn beating the model. It's all real, eventually.</p>
     </div>
   </div>
+  <!-- The Wall: full-screen collage of every generated image -->
+  <div class="wall-overlay" id="wallOverlay" hidden>
+    <div class="wall-head">
+      <span class="wall-title"><i class="fas fa-border-all"></i> The Wall</span>
+      <span class="wall-count" id="wallCount"></span>
+      <button type="button" class="wall-close" id="wallClose" title="Close"><i class="fas fa-xmark"></i></button>
+    </div>
+    <div class="wall-grid" id="wallGrid"></div>
+    <div class="wall-pager" id="wallPager" hidden>
+      <button type="button" class="wall-nav" id="wallPrev" title="Previous page"><i class="fas fa-chevron-left"></i></button>
+      <span class="wall-page" id="wallPage"></span>
+      <button type="button" class="wall-nav" id="wallNext" title="Next page"><i class="fas fa-chevron-right"></i></button>
+    </div>
+  </div>
   <div id="snackbar"></div>
   <script src="games.js?6"></script>
   <script src="hangout.js?38"></script>
-  <script src="script.js?251"></script>
+  <script src="script.js?255"></script>
   <script src="gameroom.js?53"></script>
-  <script src="breakroom.js?10"></script>
+  <script src="breakroom.js?14"></script>
 </body>
 </html>

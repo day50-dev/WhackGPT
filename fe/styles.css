@@ -351,10 +351,13 @@ table {
 
 .new-chat {
   padding: 0.75rem;
+  display: flex;
+  gap: 0.5rem;
 }
 
 .new-chat button {
-  width: 100%;
+  flex: 1;
+  min-width: 0;
   padding: 0.75rem;
   background-color: transparent;
   border: 1px solid var(--border-color);
@@ -2547,6 +2550,126 @@ textarea {
 }
 @media (max-width: 480px) {
   .store-grid { grid-template-columns: 1fr 1fr; }
+}
+
+/* ---- The Wall: full-screen image collage ---- */
+.wall-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 3400;
+  background: #0d0d10;
+  display: flex;
+  flex-direction: column;
+}
+.wall-overlay[hidden] { display: none; }
+.wall-head {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.7rem 1rem;
+  border-bottom: 1px solid var(--border-color);
+  background: var(--slightly-lighter);
+}
+.wall-title {
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+.wall-count { font-size: 0.78rem; color: var(--text-secondary); }
+.wall-close {
+  margin-left: auto;
+  background: none;
+  border: none;
+  color: var(--text-secondary);
+  font-size: 1.1rem;
+  cursor: pointer;
+  padding: 0.25rem 0.4rem;
+  line-height: 1;
+}
+.wall-close:hover { color: var(--text-primary); }
+.wall-grid {
+  flex: 1;
+  overflow-y: auto;
+  padding: 12px;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 10px;
+  align-content: start;
+  width: 100%;
+  max-width: 920px;
+  margin: 0 auto;
+}
+@media (max-width: 560px) {
+  .wall-grid { grid-template-columns: repeat(2, 1fr); gap: 8px; }
+}
+.wall-loading {
+  grid-column: 1 / -1;
+  text-align: center;
+  color: var(--text-secondary);
+  padding: 2rem;
+  font-size: 0.9rem;
+}
+.wall-tile {
+  padding: 0;
+  border: none;
+  background: var(--slightly-lighter);
+  border-radius: 6px;
+  overflow: hidden;
+  cursor: pointer;
+  aspect-ratio: 1 / 1;
+  position: relative;
+}
+/* absolute-fill the tile: a percentage height can't resolve against an
+   aspect-ratio box, so position the img to the tile's (definite) box instead */
+.wall-tile img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  transition: transform 0.2s, opacity 0.2s;
+}
+.wall-tile:hover img { transform: scale(1.06); }
+.wall-tile:hover { outline: 2px solid var(--primary); }
+.wall-tile.broken { display: none; }
+
+/* pager - flip through the bins, record-store style */
+.wall-pager {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1.2rem;
+  padding: 0.7rem;
+  border-top: 1px solid var(--border-color);
+  background: var(--slightly-lighter);
+}
+.wall-pager[hidden] { display: none; }
+.wall-nav {
+  background: transparent;
+  border: 1px solid var(--border-color);
+  color: var(--text-primary);
+  width: 2.3rem;
+  height: 2.3rem;
+  border-radius: 999px;
+  cursor: pointer;
+  font-size: 0.95rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
+}
+.wall-nav:hover:not(:disabled) { background: var(--primary); color: #fff; border-color: var(--primary); }
+.wall-nav:disabled { opacity: 0.35; cursor: default; }
+.wall-page {
+  font-size: 0.85rem;
+  color: var(--text-secondary);
+  min-width: 3.5rem;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
 }
 
 /* ---- share bar (below the input, replaces the old disclaimer) ---- */

@@ -635,9 +635,26 @@ async function init() {
   if (storeClose) storeClose.addEventListener("click", () => store.close());
   const storeBackdrop = document.getElementById("storeBackdrop");
   if (storeBackdrop) storeBackdrop.addEventListener("click", () => store.close());
+  // The Wall
+  const wallBtn = document.getElementById("wallBtn");
+  if (wallBtn) wallBtn.addEventListener("click", () => wall.open());
+  const wallClose = document.getElementById("wallClose");
+  if (wallClose) wallClose.addEventListener("click", () => wall.close());
+  const wallPrev = document.getElementById("wallPrev");
+  if (wallPrev) wallPrev.addEventListener("click", () => wall.go(-1));
+  const wallNext = document.getElementById("wallNext");
+  if (wallNext) wallNext.addEventListener("click", () => wall.go(1));
   document.addEventListener("keydown", (e) => {
-    const lb = store.lb();
-    if (e.key === "Escape" && lb && !lb.hasAttribute("hidden")) store.close();
+    const wl = wall.lb();
+    const wallOpen = wl && !wl.hasAttribute("hidden");
+    if (e.key === "Escape") {
+      const sl = store.lb();
+      if (sl && !sl.hasAttribute("hidden")) store.close();
+      if (wallOpen) wall.close();
+      return;
+    }
+    if (wallOpen && e.key === "ArrowLeft") wall.go(-1);
+    if (wallOpen && e.key === "ArrowRight") wall.go(1);
   });
   fileInput.addEventListener("change", (e) => {
     addFiles(e.target.files);
@@ -2935,6 +2952,98 @@ var store = {
   },
 };
 
+// ---- The Wall ----
+// A full-screen collage of every image the site has ever generated (inspired by
+// jwz's web collage). Thumbnails are lazy webp (/thumbnail/<id>, cached server
+// side). Tap a tile to jump to the conversation that made it.
+var wall = {
+  items: [],
+  page: 0,
+  PER: 16,         // a page is one "bin" of records
+  loaded: false,
+  lb() { return document.getElementById('wallOverlay'); },
+  open() {
+    const lb = wall.lb();
+    if (!lb) return;
+    lb.removeAttribute('hidden');
+    if (wall.loaded) return;
+    const grid = document.getElementById('wallGrid');
+    if (grid) grid.innerHTML = '<div class="wall-loading">loading the wall...</div>';
+    fetch('/wall?limit=1000')
+      .then((r) => r.json())
+      .then((d) => wall.setItems(d && d.images ? d.images : []))
+      .catch(() => { if (grid) grid.innerHTML = '<div class="wall-loading">the wall is empty.</div>'; });
+  },
+  setItems(images) {
+    wall.items = images;
+    wall.page = 0;
+    wall.loaded = true;
+    const count = document.getElementById('wallCount');
+    if (count) count.textContent = images.length + ' images';
+    wall.renderPage();
+  },
+  pages() { return Math.max(1, Math.ceil(wall.items.length / wall.PER)); },
+  renderPage() {
+    const grid = document.getElementById('wallGrid');
+    if (!grid) return;
+    grid.innerHTML = '';
+    if (!wall.items.length) {
+      grid.innerHTML = '<div class="wall-loading">nothing generated yet.</div>';
+      const pg = document.getElementById('wallPager');
+      if (pg) pg.setAttribute('hidden', '');
+      return;
+    }
+    const start = wall.page * wall.PER;
+    const slice = wall.items.slice(start, start + wall.PER);
+    const frag = document.createDocumentFragment();
+    slice.forEach((im) => {
+      const tile = document.createElement('button');
+      tile.className = 'wall-tile';
+      tile.title = 'Go to the conversation';
+      const img = document.createElement('img');
+      img.loading = 'lazy';
+      img.src = '/thumbnail/' + encodeURIComponent(im.id);
+      img.alt = '';
+      img.onerror = () => { tile.classList.add('broken'); };
+      tile.appendChild(img);
+      tile.addEventListener('click', () => {
+        wall.close();
+        // drop straight into the conversation - close the sidebar it opened from
+        try {
+          sidebar.classList.remove('active');
+          if (isMobile()) hamburgerMenu.style.display = 'block';
+        } catch (e) {}
+        window.location.hash = im.uid;
+        loadChat(im.uid);
+      });
+      frag.appendChild(tile);
+    });
+    grid.appendChild(frag);
+    grid.scrollTop = 0;
+    // pager
+    const total = wall.pages();
+    const pager = document.getElementById('wallPager');
+    const pageEl = document.getElementById('wallPage');
+    const prev = document.getElementById('wallPrev');
+    const next = document.getElementById('wallNext');
+    if (pager) { if (total > 1) pager.removeAttribute('hidden'); else pager.setAttribute('hidden', ''); }
+    if (pageEl) pageEl.textContent = (wall.page + 1) + ' / ' + total;
+    if (prev) prev.disabled = wall.page <= 0;
+    if (next) next.disabled = wall.page >= total - 1;
+  },
+  go(delta) {
+    const total = wall.pages();
+    const p = Math.max(0, Math.min(total - 1, wall.page + delta));
+    if (p === wall.page) return;
+    wall.page = p;
+    wall.renderPage();
+  },
+  close() {
+    const lb = wall.lb();
+    if (lb) lb.setAttribute('hidden', '');
+  },
+};
+
 // Send a barge reply: you're masquerading as the AI, so show it as the MODEL on
 // your own screen right away (not as your user message), mark it a barge attempt
 // so the server never falls through to a normal reply, and undo the optimistic
@@ -3724,7 +3833,7 @@ function makeReactionBadge(emoji, isRandom) {
   const b = document.createElement('span');
   b.className = 'msg-reaction' + (isRandom ? ' is-random' : '');
   b.textContent = emoji;
-  if (isRandom) b.title = 'a random reaction';
+  b.title = 'WhackGPT reacted' + (isRandom ? ' (at random)' : '');
   return b;
 }
 
