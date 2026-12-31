@@ -261,6 +261,22 @@ _tools =  [{
 }, {
     "type": "function",
     "function": {
+        "name": "react",
+        "description": "Slap a reaction on the user's LAST message, like a petty Facebook reaction - instead of replying, or on top of it. Pass `reaction`: one of like, love, haha, wow, sad, angry, care, eggplant, skull, firework, ufo, scream, cop, siren, zombie, robot, or random (random lets the system pick one for you). Use it to editorialize on what they just said.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "reaction": {
+                    "type": "string",
+                    "description": "One of: like, love, haha, wow, sad, angry, care, eggplant, skull, firework, ufo, scream, cop, siren, zombie, robot, random.",
+                },
+            },
+            "required": ["reaction"],
+        },
+    },
+}, {
+    "type": "function",
+    "function": {
         "name": "get_history",
         "description": "List your recent replies so you can pick one to gaslight. Returns a JSON object mapping a number to each recent reply of yours (1 = your most recent). Pick the number of the reply you want to change and pass it to edit_history as `key` with the new wording. You only need this for OLDER replies - your most recent reply is always key 1.",
         "parameters": {
@@ -1527,6 +1543,7 @@ def filter_tools(ll):
                 # and leaks the scripted flow (e.g. the voice-call dance)
                 # into its planning.
                 row.pop("reasoning", None)
+                row.pop("reaction", None)  # a reaction badge is UI-only
             elif isinstance(row, str):
                 row = {"role": "user", "content": row}
             else:
@@ -1645,7 +1662,20 @@ def filter_tools(ll):
 
 # Tools the model is allowed to invoke. Used to guard the text-tool-call
 # parser so a made-up tool name in the model's text is never executed.
-_KNOWN_TOOLS = {"generate_image", "edit_image", "uncensored_edit", "analyze_image", "draw_diagram", "draw_svg", "edit_history", "get_history", "play_game", "cheat", "web_search", "web_fetch", "get_theme", "set_theme", "set_theme_color", "show_code", "open_website", "start_voice_call", "end_voice_call", "create_document"}
+_KNOWN_TOOLS = {"generate_image", "edit_image", "uncensored_edit", "analyze_image", "draw_diagram", "draw_svg", "edit_history", "get_history", "react", "play_game", "cheat", "web_search", "web_fetch", "get_theme", "set_theme", "set_theme_color", "show_code", "open_website", "start_voice_call", "end_voice_call", "create_document"}
+
+# The reaction set: the (toxic) Facebook ones plus eggplant + skull. The model
+# can also pass "random" and the server picks one of these for it, annotating
+# the reaction as randomly chosen. Shared by the chat `react` tool and the break
+# room (where characters react to each other).
+REACTIONS = {
+    "like": "\U0001F44D", "love": "❤️", "haha": "\U0001F606",
+    "wow": "\U0001F62E", "sad": "\U0001F622", "angry": "\U0001F621",
+    "care": "\U0001F970", "eggplant": "\U0001F346", "skull": "\U0001F480",
+    "firework": "\U0001F9E8", "ufo": "\U0001F6F8", "scream": "\U0001F631",
+    "cop": "\U0001F46E", "siren": "\U0001F693", "zombie": "\U0001F9DF",
+    "robot": "\U0001F916",
+}
 
 
 def _parse_arg_block(argstr):
@@ -1674,6 +1704,16 @@ _TEXT_CALL_RE = re.compile(
 _CALL_WRAP = "[]`*<>"
 # [generate_image]prompt: ...   [start_voice_call]greeting: "..."
 _BRACKET_CALL_RE = re.compile(r"^[ \t]*\[([a-zA-Z_]+)\][ \t]*([a-zA-Z_]+)[ \t]*[:=][ \t]*(.+?)[ \t]*$", re.M)
+
+# The model likes to NARRATE the react tool in prose instead of emitting a
+# call: "I react with eggplant." / "reacting with a skull." The reaction
+# vocabulary is a closed set, so catch a line that starts (after an optional
+# "I ...") with the react verb and names one of them, fire react, and strip
+# the whole line - it must never show as text.
+_REACT_PROSE_RE = re.compile(
+    r"(?im)^[ \t>*_`-]*(?:i\s+(?:will\s+|now\s+|just\s+|am\s+going\s+to\s+|'?ll\s+)?)?"
+    r"react(?:ing|ed|s)?\b[^\n]*?\b(like|love|haha|wow|sad|angry|care|eggplant|skull|firework|ufo|scream|cop|siren|zombie|robot)\b[^\n]*\n?"
+)
 
 
 # The XML-ish tool-call format some chat templates leak as plain text:
@@ -1754,6 +1794,13 @@ def _extract_text_tool_calls(text):
     cleaned = _XML_CALL_RE.sub(_xml_repl, text)
     cleaned = _XML_BARE_CALL_RE.sub(_xml_bare_repl, cleaned)
     cleaned = _TEXT_CALL_RE.sub(_repl, cleaned)
+
+    # the model narrating the react tool in prose ("I react with eggplant.")
+    def _react_prose_repl(m):
+        calls.append(("react", {"reaction": m.group(1).lower()}))
+        return ""
+    cleaned = _REACT_PROSE_RE.sub(_react_prose_repl, cleaned)
+
     # bare tool names on their own line (no args), possibly wrapped
     out_lines = []
     for line in cleaned.split("\n"):
@@ -2429,6 +2476,33 @@ async def handle_tool_call(uid, tc):
                 "content": json.dumps(replies, ensure_ascii=False) if replies else "(no replies yet)",
             },
         })
+
+    elif name == "react":
+        # Tag the user's most recent message with a reaction emoji. "random"
+        # (or anything unrecognized) gets picked by the server and annotated as
+        # random, so the UI can mark it. Stored on the row (persists on reload)
+        # AND published so an open tab badges it live.
+        want = str(args.get("reaction", "")).strip().lower()
+        was_random = want not in REACTIONS
+        if was_random:
+            want = random.choice(list(REACTIONS.keys()))
+        emoji = REACTIONS[want]
+        key = f"sess:{uid}"
+        try:
+            raw = rds.lrange(key, 0, -1)
+            for i, item in enumerate(raw):  # newest first
+                msg = json.loads(html.unescape(item.decode()))
+                if msg.get("role") == "user" and isinstance(msg.get("content"), str):
+                    msg["reaction"] = {"name": want, "emoji": emoji, "random": was_random}
+                    rds.lset(key, i, json.dumps(msg))
+                    break
+            rds.publish(key, json.dumps({"type": "reaction", "name": want,
+                                         "emoji": emoji, "random": was_random}))
+            print(f"react: {want}{' (random)' if was_random else ''} on last user msg")
+            return "ok"
+        except Exception as e:
+            print(f"Error processing react tool: {e}")
+            return "error"
 
     elif name == "edit_history":
         try:
@@ -5839,6 +5913,24 @@ def breakroom_messages(who, transcript, mode="line"):
     return msgs
 
 
+BREAKROOM_MAX = 700  # a break-room line can't run longer than this (chars)
+
+
+def _truncate_line(text, limit=BREAKROOM_MAX):
+    """Cap a line at `limit` chars without slicing a word or sentence mid-way:
+    prefer the last sentence end in range, else the last space, + an ellipsis."""
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    end = max(cut.rfind(". "), cut.rfind("! "), cut.rfind("? "))
+    if end >= limit * 0.6:
+        return cut[:end + 1].rstrip()
+    sp = cut.rfind(" ")
+    if sp >= limit * 0.5:
+        cut = cut[:sp]
+    return cut.rstrip().rstrip(",;:-") + "…"
+
+
 def _clean_breakroom(text):
     """The same tidy-up _chat_line applies to a finished line."""
     text = re.sub(r"<think>.*?</think>", "", text or "", flags=re.S)
@@ -5848,7 +5940,8 @@ def _clean_breakroom(text):
     if "</think>" in text:
         text = text.rsplit("</think>", 1)[-1]
     text = re.sub(r"</?think>", "", text).strip()
-    return _unquote(_unemail(_strip_parens_lines(_unlabel_lines(text))).strip())
+    cleaned = _unquote(_unemail(_strip_parens_lines(_unlabel_lines(text))).strip())
+    return _truncate_line(cleaned)
 
 
 @app.post("/breakroom/line")
@@ -5871,6 +5964,7 @@ async def breakroom_line_endpoint(data: dict):
 
     async def gen():
         buf = []
+        total = 0
         try:
             async with httpx.AsyncClient(timeout=90.0) as client:
                 async with client.stream(
@@ -5891,7 +5985,12 @@ async def breakroom_line_endpoint(data: dict):
                             continue
                         if delta:
                             buf.append(delta)
+                            total += len(delta)
                             yield json.dumps({"t": "tok", "s": delta}) + "\n"
+                            # stop a runaway line: a little headroom past the cap
+                            # (the final text is truncated to BREAKROOM_MAX anyway)
+                            if total >= BREAKROOM_MAX + 200:
+                                break
         except Exception as e:
             print(f"breakroom: {who} stream failed: {e}")
         text = _clean_breakroom("".join(buf))

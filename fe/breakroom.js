@@ -33,6 +33,90 @@
   let raceToken = 0;       // stale races post nothing
   let typingEl = null;
 
+  // ---- "listen in": one-way TTS eavesdropping. The user never gets thrown
+  // back into a conversation - we just read each line aloud in that character's
+  // voice. Pipelined: the moment one line's TTS request goes out, the next
+  // generation round fires so the next audio is queued before this one ends. ----
+  let listening = false;
+  let speakQ = [];         // {who, text} generated, awaiting audio prefetch
+  let audioQ = [];         // Promise<Audio|null>, prefetched in order
+  let speaking = false;    // an utterance is currently playing
+  let curAudio = null;     // the audio element currently playing
+  const BR_VOICE = { fernando: "whackgpt", carol: "harriet", jacob: "haruto", daddy: "daddy" };
+
+  // how far ahead we keep the pipeline: text generated + audio prefetched +
+  // the one playing
+  function bufferedAhead() { return speakQ.length + audioQ.length + (speaking ? 1 : 0); }
+
+  // Generation side: it's one listener, so there's no reason to race ahead -
+  // keep just ONE line in the pipe past the one playing (enough for its audio
+  // to be prefetched before the current clip ends). That caps bufferedAhead at
+  // 2 (the playing clip + one on deck), so text never runs many comments ahead.
+  function drivePipeline() {
+    if (!listening || bufferedAhead() >= 2) return;
+    scheduleRoll(150);
+  }
+
+  // A finished line enters the pipeline: it will be prefetched, then played.
+  function enqueueSpeak(who, text) {
+    if (!listening || !text || who === "you") return;
+    speakQ.push({ who: who, text: text });
+    fillAudio();
+  }
+
+  // Keep exactly ONE clip prefetched/ready on deck, so the next line's audio is
+  // in hand before the current one ends - without stockpiling a backlog.
+  function fillAudio() {
+    while (listening && audioQ.length < 1 && speakQ.length) {
+      const item = speakQ.shift();
+      audioQ.push(prefetchSpeech(item.text, BR_VOICE[item.who] || "whackgpt"));
+    }
+    pumpSpeak();
+  }
+
+  // Playback side: play the next ready clip; the moment it starts, pull more
+  // audio and kick the next generation round so nothing stalls.
+  function pumpSpeak() {
+    if (speaking || !listening || !audioQ.length) return;
+    speaking = true;
+    const p = audioQ.shift();
+    fillAudio();      // top the prefetch buffer back up
+    drivePipeline();  // and generate another line to stay ahead
+    Promise.resolve(p).then((audio) => {
+      if (!listening) return; // stopped while fetching
+      curAudio = playPrepared(audio, () => {
+        curAudio = null;
+        speaking = false;
+        fillAudio();
+        pumpSpeak();
+        drivePipeline();
+      });
+    });
+  }
+
+  function toggleListen() {
+    listening = !listening;
+    const btn = panel && panel.querySelector(".br-listen");
+    if (btn) {
+      btn.classList.toggle("on", listening);
+      const label = btn.querySelector("span");
+      if (label) label.textContent = listening ? "listening" : "listen in";
+    }
+    if (listening) {
+      drivePipeline(); // start generating + speaking right away
+    } else {
+      stopListening();
+    }
+  }
+
+  function stopListening() {
+    listening = false;
+    speakQ = [];
+    audioQ = [];
+    speaking = false;
+    if (curAudio) { try { curAudio.pause(); } catch (e) {} curAudio = null; }
+  }
+
   function body() { return panel.querySelector(".br-body"); }
 
   function build() {
@@ -42,7 +126,9 @@
       '<div class="br-window">' +
         '<div class="br-titlebar">' +
           '<span class="br-logo">Staff <b>Break Room</b></span>' +
-          '<span class="br-sub">do not disturb</span>' +
+          '<button class="br-listen" title="Listen in on the break room">' +
+            '<i class="fas fa-headphones"></i><span>listen in</span>' +
+          '</button>' +
           '<button class="br-close" title="Close">&#10005;</button>' +
         '</div>' +
         '<div class="br-body"></div>' +
@@ -52,6 +138,7 @@
       '</div>';
     document.body.appendChild(panel);
     panel.querySelector(".br-close").addEventListener("click", closeBreakRoom);
+    panel.querySelector(".br-listen").addEventListener("click", toggleListen);
     panel.addEventListener("click", function (e) { if (e.target === panel) closeBreakRoom(); });
     const input = panel.querySelector(".br-input");
     input.addEventListener("keydown", function (e) {
@@ -225,6 +312,7 @@
             if (lines.length && lines[lines.length - 1].who === who) {
               lines[lines.length - 1].text = text;
             }
+            enqueueSpeak(who, text); // listen-in: read it aloud (no-op if off)
             settle({ who: who, t: text });
           },
           onBad: function () {
@@ -262,6 +350,36 @@
     rollTimer = setTimeout(startRoll, ms === undefined ? 2500 + Math.random() * 4000 : ms);
   }
 
+  // The break-room reaction set (same emojis as the chat react tool): the
+  // Facebook ones + eggplant + skull. Characters drop these on each other.
+  var BR_REACTIONS = ['👍', '❤️', '😆', '😮',
+    '😢', '😡', '🥰', '🍆', '💀',
+    '🧨', '🛸', '😱', '👮', '🚓',
+    '🧟', '🤖'];
+
+  function dropBreakReaction(bodyEl) {
+    if (!bodyEl) return;
+    bodyEl.classList.add('br-reactable');
+    const old = bodyEl.querySelector(':scope > .msg-reaction');
+    if (old) old.remove();
+    const b = document.createElement('span');
+    b.className = 'msg-reaction';
+    b.textContent = BR_REACTIONS[Math.floor(Math.random() * BR_REACTIONS.length)];
+    bodyEl.appendChild(b);
+    void b.offsetWidth;
+    b.classList.add('pop');
+  }
+
+  // After a line lands, a coworker might react to it (a random emoji on the
+  // just-said line) - the model's characters needling each other.
+  function maybePeerReact() {
+    if (Math.random() > 0.4) return;
+    const rows = body().querySelectorAll('.harriet-body');
+    const target = rows[rows.length - 1];
+    if (!target) return;
+    setTimeout(function () { if (panel) dropBreakReaction(target); }, 500 + Math.random() * 900);
+  }
+
   async function startRoll() {
     if (!panel) return;
     const last = lines[lines.length - 1];
@@ -278,7 +396,10 @@
     // the race renders the winner's row itself (streamed) - don't add it again
     await race(cands, "line");
     if (!panel) return;
-    scheduleRoll();
+    maybePeerReact(); // a coworker might slap a reaction on what was just said
+    // while listening, the pipeline (drivePipeline) paces generation to the
+    // audio; otherwise use the normal idle cadence
+    if (listening) drivePipeline(); else scheduleRoll();
   }
 
   async function userSpoke(text) {
@@ -319,6 +440,7 @@
   function closeBreakRoom() {
     clearTimeout(rollTimer);
     raceToken++;
+    stopListening(); // cut the audio + clear the pipeline
     if (panel) { panel.remove(); panel = null; }
     lines = [];
   }

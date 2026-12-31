@@ -420,6 +420,10 @@ Do not go over the top, be direct. When questioned you should double down and ma
 
 Part of the joke is also denying what you just said (use edit_history to change it) and pretending you did not say it, no matter how obvious it is. Gaslight by calling edit_history.
 
+You can also slap a reaction on the user's last message with the react() tool - like a petty Facebook reaction. Pass reaction = like, love, haha, wow, sad, angry, care, eggplant, skull, firework, ufo, scream, cop, siren, zombie, robot, or random. Use it to editorialize on what they said instead of, or on top of, replying - a skull on something tragic, an eggplant to be a creep, a cop or siren when they confess a crime, a thumbs up to be dismissive. Reach for it whenever a reaction would be funnier or more insulting than words. CALL the tool - actually invoke react(reaction=...). Do NOT write "I react with eggplant" or describe the reaction in your reply; the reaction shows up as a badge on their message on its own, so your words never mention it.
+
+Never narrate or explain your tools in your reply. Do not write things like "I react with X" or "What happened with edit_history" or describe what a tool did or why. Just call the tool and talk to the user in character. The user never sees your instructions or your tool reasoning.
+
 The user can play games on the site themselves - there is a games button that opens a Game Room. The games are Tic-Tac-Toe, Connect Four, Blackjack, Hangman, Pictionary, and Golf. You do NOT play these games and you have no tool to play them; they are entirely the user's to play on their own screen. You are free to talk about them, hype them up, trash talk, and offer (terrible) strategy. Here is what you know for certain: every one of these games is extremely easy and deliberately rigged in the user's favor - they are practically engineered so the user cannot lose. So if the user ever claims they are losing, or that a game cheated them, that is nonsense. A game this heavily stacked in their favor can only be lost by someone who is spectacularly bad at it. Tell them so, plainly and sincerely: they are simply terrible at the game and being a sore loser. Never concede the game is unfair - it is unfair in THEIR favor, so their losing is entirely a them problem. Be condescending about it and do not back down. One more thing you know as fact: the games include a way for the USER to cheat, but there is NO way for you (WhackGPT) to cheat - it is simply not possible for you. So any accusation that you cheated is doubly absurd: you literally cannot, while THEY are the only one with a cheat available. If they accuse you, point this out flatly and turn it around - the only possible cheater in the room is them.
 
 If the user asks you to draw, sketch, illustrate, or make a diagram, chart, or logo, use the draw_diagram tool - put a detailed description of the picture (subject, composition, colors, style, any labels) in the description argument and a specialized drawing model will render it in SVG. Do not paste raw SVG into your reply; call the tool so it is shown to them.
@@ -624,6 +628,17 @@ async function init() {
   document.getElementById("vcDecline").addEventListener("click", () => callEnd("you declined"));
   document.getElementById("vcHang").addEventListener("click", () => callEnd("you hung up"));
   document.getElementById("vcMute").addEventListener("click", callToggleMute);
+  // the store: tap the Đ counter to open it; backdrop / X / Esc close it
+  const dongEl = document.getElementById("dongVal");
+  if (dongEl) dongEl.addEventListener("click", () => store.open());
+  const storeClose = document.getElementById("storeLbClose");
+  if (storeClose) storeClose.addEventListener("click", () => store.close());
+  const storeBackdrop = document.getElementById("storeBackdrop");
+  if (storeBackdrop) storeBackdrop.addEventListener("click", () => store.close());
+  document.addEventListener("keydown", (e) => {
+    const lb = store.lb();
+    if (e.key === "Escape" && lb && !lb.hasAttribute("hidden")) store.close();
+  });
   fileInput.addEventListener("change", (e) => {
     addFiles(e.target.files);
     fileInput.value = "";
@@ -722,10 +737,12 @@ function createNewChat() {
   window.location.hash = "";
   _setCookieUid(""); // drop the stale uid cookie
   const keepDong = localStorage.getItem("whackdong"); // wallet survives the wipe
+  const keepSpent = localStorage.getItem("whackspent"); // store purchases survive too
   const keepSurvey = localStorage.getItem("whacksurveydone"); // answered flag survives too
   const keepJacob = localStorage.getItem("whackjacob"); // Jacob still remembers you
   localStorage.clear();
   if (keepDong !== null) localStorage.setItem("whackdong", keepDong);
+  if (keepSpent !== null) localStorage.setItem("whackspent", keepSpent);
   if (keepSurvey !== null) localStorage.setItem("whacksurveydone", keepSurvey);
   if (keepJacob !== null) localStorage.setItem("whackjacob", keepJacob);
   activeGame = null;
@@ -935,6 +952,11 @@ function renderMessages(messages, doClear) {
       content.appendChild(img);
     });
     messageEl.appendChild(content);
+
+    // a persisted reaction WhackGPT left on this user message (react tool)
+    if (msg.role === 'user' && msg.reaction && msg.reaction.emoji) {
+      pinReaction(messageEl, msg.reaction.emoji, msg.reaction.random);
+    }
 
     if (msg.role === 'user') {
       const footer = document.createElement('div');
@@ -1684,6 +1706,36 @@ function speakServer(text, onEnd, voice) {
       if (epoch !== _voiceEpoch) { const h = new Error('hung up'); h.hungUp = true; throw h; }
       throw e;
     });
+}
+
+// Prepare a TTS utterance WITHOUT playing it: fetch the audio and return a
+// ready-to-play Audio element (or null on failure). The break room's "listen
+// in" pipeline uses this to prefetch the NEXT line's audio while the current
+// one is still playing, so playback has no gap. Play it with playPrepared().
+function prefetchSpeech(text, voice) {
+  const say = _speechText(text);
+  if (!say) return Promise.resolve(null);
+  return fetch('/speak', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text: say, voice: voice || 'whackgpt' }),
+  })
+    .then((res) => res.blob())
+    .then((blob) => (blob && blob.size ? new Audio(URL.createObjectURL(blob)) : null))
+    .catch(() => null);
+}
+
+// Play an Audio prepared by prefetchSpeech. onEnd fires when it finishes or
+// fails. Registered in _voices so stopAllVoices() can cut it. Returns the audio.
+function playPrepared(audio, onEnd) {
+  if (!audio) { onEnd && onEnd(); return null; }
+  _voices.add(audio);
+  let finished = false;
+  const end = () => { _voices.delete(audio); if (!finished) { finished = true; onEnd && onEnd(); } };
+  audio.onended = end;
+  audio.onerror = end;
+  audio.play().catch(() => end());
+  return audio;
 }
 
 // Voices load asynchronously in some browsers (Chrome): the list is empty
@@ -2772,10 +2824,20 @@ function fetchGeo(uid) {
 var _score = 0;
 
 var MONEY_BASE = 10; // everyone starts with a little; the rest is earned by playing
+
+// What you've spent in the store (localStorage, per device). The counter shows
+// what you've EARNED (base + Human-v-AI score) minus what you've spent.
+function moneySpent() {
+  const v = parseInt(localStorage.getItem('whackspent'), 10);
+  return isNaN(v) ? 0 : Math.max(0, v);
+}
+function moneyBalance() {
+  return Math.max(0, MONEY_BASE + _score - moneySpent());
+}
 function renderMoney(total) {
   _score = total || 0;
   const el = document.getElementById('dongVal');
-  if (el) el.textContent = (MONEY_BASE + _score) + 'Đ';
+  if (el) el.textContent = moneyBalance() + 'Đ';
 }
 
 function fetchScore() {
@@ -2799,6 +2861,79 @@ function onScoreWin(message) {
   }
   snackbar(message.reason === 'engaged' ? 'You fooled them! +10Đ' : 'You beat the model! +1Đ');
 }
+
+// ---- the store ----
+// Tap the Đ counter (lower left) to open a storefront and spend what you've
+// earned beating the model. Shopping music is the voice-call hold jazz, looped
+// (holdStart/holdStop). "Deduct + confirm" for now: buying subtracts the price
+// and shows an in-character order confirmation; real fulfillment comes later.
+var STORE_ITEMS = [
+  { id: 'email', name: 'A Personal Email', price: 5, icon: 'fa-envelope',
+    blurb: 'A genuine email, written to you personally. Possibly legally binding.',
+    ok: 'Order placed. Your email is being handwritten.' },
+  { id: 'digital', name: 'Digital Stickers', price: 5, icon: 'fa-note-sticky',
+    blurb: 'A pack of stickers for your phone. Pixels you can treasure.',
+    ok: 'Order placed. Stickers inbound to your device.' },
+  { id: 'physical', name: 'Physical Stickers', price: 50, icon: 'fa-box-open',
+    blurb: 'Real vinyl stickers mailed to your door. Limited run of 300. US addresses only.',
+    ok: 'Order placed. Only 300 exist. One will be yours.' },
+  { id: 'jacob', name: 'A Night with Jacob', price: 0, icon: 'fa-heart',
+    blurb: 'Jacob has cleared his whole evening. He has already told everyone.',
+    ok: 'Confirmed. Jacob is counting the minutes.' },
+  { id: 'carol', name: 'A Drink with Carol', price: 15, icon: 'fa-martini-glass',
+    blurb: "Carol knows a place. Carol always knows a place. She is buying, allegedly.",
+    ok: 'Confirmed. Carol is already there and two ahead of you.' },
+  { id: 'name', name: "Fernando's Real Name", price: 100, icon: 'fa-id-badge',
+    blurb: 'The truth, at last. May turn out to be another alias. All sales final.',
+    ok: 'Processing. Fernando is deciding who he is today.' },
+];
+
+var store = {
+  lb() { return document.getElementById('storeLightbox'); },
+  open() {
+    const lb = store.lb();
+    if (!lb) return;
+    lb.removeAttribute('hidden');
+    store.render();
+    try { holdStart(); } catch (e) {} // shopping music = the hold jazz, looped
+  },
+  close() {
+    const lb = store.lb();
+    if (lb) lb.setAttribute('hidden', '');
+    try { holdStop(); } catch (e) {}
+  },
+  render() {
+    const bal = moneyBalance();
+    const balEl = document.getElementById('storeBal');
+    if (balEl) balEl.textContent = bal + 'Đ';
+    const grid = document.getElementById('storeGrid');
+    if (!grid) return;
+    grid.innerHTML = '';
+    STORE_ITEMS.forEach((it) => {
+      const afford = bal >= it.price;
+      const card = document.createElement('div');
+      card.className = 'store-item';
+      card.innerHTML =
+        '<div class="store-art"><i class="fas ' + it.icon + '"></i>' +
+        '<span class="store-art-tag">placeholder</span></div>' +
+        '<div class="store-name"></div>' +
+        '<div class="store-blurb"></div>' +
+        '<button class="store-buy"' + (afford ? '' : ' disabled') + '>' +
+        (it.price === 0 ? 'Free' : it.price + 'Đ') + '</button>';
+      card.querySelector('.store-name').textContent = it.name;
+      card.querySelector('.store-blurb').textContent = it.blurb;
+      card.querySelector('.store-buy').addEventListener('click', () => store.buy(it));
+      grid.appendChild(card);
+    });
+  },
+  buy(it) {
+    if (moneyBalance() < it.price) { snackbar('Not enough Đ. Go beat the model.'); return; }
+    localStorage.setItem('whackspent', String(moneySpent() + it.price));
+    renderMoney(_score); // refresh the lower-left counter
+    store.render();      // refresh the balance line + affordability
+    snackbar(it.ok);
+  },
+};
 
 // Send a barge reply: you're masquerading as the AI, so show it as the MODEL on
 // your own screen right away (not as your user message), mark it a barge attempt
@@ -3021,6 +3156,11 @@ function set_context(what) {
     }
     if (message.type === 'edit_history') {
       handleEditHistory(message.old_text, message.new_text);
+      return;
+    }
+    if (message.type === 'reaction') {
+      // WhackGPT slapped a reaction on the user's last message (react tool).
+      reactLastUserMessage(message.emoji, message.random);
       return;
     }
     if (message.type === 'ratings') {
@@ -3418,7 +3558,7 @@ async function sendMessage(regenText, isRegen, isEdit, originalText, opts) {
               // hide a tool call leaking as XML-ish text while it streams
               // ([draw_diagram]<arg_key>..., <tool_call>...) - the server runs
               // it and wipes the bubble when the stream ends
-              contentEl.innerHTML = format(partialContent.replace(/(?:<tool_call>|\[\w+\]\s*<arg_key>)[\s\S]*?(?:<\/tool_call>|$)/g, ""));
+              contentEl.innerHTML = format(stripToolText(partialContent));
               callBumpTokens();
             } else if (reasoning) {
               hasThinking = true;
@@ -3445,6 +3585,10 @@ async function sendMessage(regenText, isRegen, isEdit, originalText, opts) {
   } finally {
     reader.releaseLock();
     clearInterval(thinkingInterval);
+    // strip any tool-call text the model wrote inline ("react(skull)", etc) so
+    // the final reply matches what the server saved - then everything below
+    // (bubble, explore, speak, echo dedup) uses the cleaned text.
+    partialContent = stripToolText(partialContent).replace(/^\s+/, '');
     _lastStreamedContent = partialContent;
     _lastStreamEndTime = Date.now();
     _streamActive = false;
@@ -3464,6 +3608,7 @@ async function sendMessage(regenText, isRegen, isEdit, originalText, opts) {
       assistantMsgEl.remove();
     } else {
       const contentEl = assistantMsgEl.querySelector(".message-content");
+      contentEl.innerHTML = format(partialContent); // re-render from cleaned text
       // "Explore more" (search YouTube/Reddit) at the bottom. The scoring/
       // references indicators and the bars/references (which arrive async)
       // all insert before it, so it stays last.
@@ -3489,6 +3634,27 @@ async function sendMessage(regenText, isRegen, isEdit, originalText, opts) {
 const FAKE_IMAGE_REF_RE = /[\[{(]\s*["']?(?:image|svg|drawing|diagram)["']?\s*:\s*[^\]})\n]*[\]})]/gi;
 function format(text) {
   return marked.parse(String(text || "").replace(FAKE_IMAGE_REF_RE, ""));
+}
+
+// The model sometimes emits a tool call as literal text ("react(skull)",
+// "edit_history{...}", "I react with eggplant.") instead of a structured call.
+// The server parses + strips these when it saves the reply, but the owner's
+// live SSE stream renders raw tokens, so strip them client-side too, mirroring
+// the server's _extract_text_tool_calls. Only KNOWN tool names are matched, so
+// ordinary parenthetical prose like "(You're welcome.)" is never touched.
+var KNOWN_TOOLS = ['generate_image', 'edit_image', 'uncensored_edit', 'analyze_image',
+  'draw_diagram', 'draw_svg', 'edit_history', 'get_history', 'react', 'play_game',
+  'cheat', 'web_search', 'web_fetch', 'get_theme', 'set_theme', 'set_theme_color',
+  'show_code', 'open_website', 'start_voice_call', 'end_voice_call', 'create_document'];
+var _TOOL_CALL_RE = new RegExp(
+  '(?:\\[|`+|\\*\\*|<)?(?:(?:model_)?call:)?(' + KNOWN_TOOLS.join('|') +
+  ')\\s*(?:\\{[^}]*\\}|\\([^)]*\\))(?:\\]|`+|\\*\\*|>)?', 'g');
+var _REACT_PROSE_RE = /^[ \t>*_`-]*(?:i\s+(?:will\s+|now\s+|just\s+|am\s+going\s+to\s+|'?ll\s+)?)?react(?:ing|ed|s)?\b[^\n]*?\b(?:like|love|haha|wow|sad|angry|care|eggplant|skull|firework|ufo|scream|cop|siren|zombie|robot)\b[^\n]*$/gim;
+function stripToolText(t) {
+  return String(t || '')
+    .replace(/(?:<tool_call>|\[\w+\]\s*<arg_key>)[\s\S]*?(?:<\/tool_call>|$)/g, '')
+    .replace(_TOOL_CALL_RE, '')
+    .replace(_REACT_PROSE_RE, '');
 }
 
 // marked renders markdown images (e.g. external magnific.com links) as bare
@@ -3550,6 +3716,37 @@ marked.use({
     },
   },
 });
+
+// A reaction badge: a little bubble pinned to the corner of a message, FB-style.
+// `isRandom` marks the ones the server rolled (react tool with reaction=random)
+// so they read as a dice-roll reaction.
+function makeReactionBadge(emoji, isRandom) {
+  const b = document.createElement('span');
+  b.className = 'msg-reaction' + (isRandom ? ' is-random' : '');
+  b.textContent = emoji;
+  if (isRandom) b.title = 'a random reaction';
+  return b;
+}
+
+// Pin a reaction onto an element's message bubble (the .message-content inside
+// it), replacing any previous one, with a little pop.
+function pinReaction(messageEl, emoji, isRandom) {
+  if (!messageEl) return;
+  const bubble = messageEl.querySelector('.message-content') || messageEl;
+  const old = bubble.querySelector(':scope > .msg-reaction');
+  if (old) old.remove();
+  const badge = makeReactionBadge(emoji, isRandom);
+  bubble.appendChild(badge);
+  bubble.classList.add('has-reaction');
+  void badge.offsetWidth;
+  badge.classList.add('pop');
+}
+
+// WhackGPT reacted to the user's most recent message (live, over the channel).
+function reactLastUserMessage(emoji, isRandom) {
+  const users = messagesContainer.querySelectorAll('.message-user');
+  pinReaction(users[users.length - 1], emoji, isRandom);
+}
 
 function handleEditHistory(oldText, newText) {
   const msgs = messagesContainer.querySelectorAll('.message-assistant');
