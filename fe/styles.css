@@ -692,6 +692,21 @@ table {
   line-height: 1.5;
 }
 
+/* Markdown lists: the browser default indent (~40px) is too wide, especially
+   for nested bullets under numbered steps. Pull it in. */
+.message-content ul,
+.message-content ol {
+  padding-left: 1.3rem;
+  margin: 0.4rem 0;
+}
+.message-content li {
+  margin: 0.15rem 0;
+}
+.message-content li > ul,
+.message-content li > ol {
+  margin: 0.15rem 0;
+}
+
 /* Code the model pastes straight into a reply (a ``` fenced block) - it
    should read as real code, not a collapsed glob. The global
    `pre { white-space: normal }` above would flatten it, so override here. */
@@ -2446,4 +2461,48 @@ textarea {
 .shared-text {
   white-space: pre-wrap;
   color: var(--text-primary);
+}
+
+/* ======== Human v. AI: the "barge window" (reverse-Turing beat-the-model game) ========
+   When a non-owner can type a reply before the model finishes (and have it pass
+   as the AI), the input must look unmistakably different from normal chatting. */
+.barge-banner {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  margin-bottom: 0.5rem;
+  border-radius: 8px;
+  background: linear-gradient(90deg, #f59e0b, #ef4444);
+  color: #1a1206;
+  font-weight: 700;
+  font-size: 0.85rem;
+  letter-spacing: 0.02em;
+  box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.4), 0 4px 14px rgba(239, 68, 68, 0.25);
+  animation: bargePulse 1.1s ease-in-out infinite;
+}
+.barge-banner[hidden] { display: none; }
+.barge-bolt { display: inline-flex; }
+.barge-text { text-transform: uppercase; }
+@keyframes bargePulse {
+  0%, 100% { box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.4), 0 4px 14px rgba(239, 68, 68, 0.25); }
+  50%      { box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.85), 0 4px 22px rgba(239, 68, 68, 0.55); }
+}
+
+/* the input itself tinted a warm amber while the window is open */
+.input-container.barge {
+  border-color: #f59e0b;
+  background-color: #4a3f2a;
+  box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.5);
+}
+.input-container.barge textarea { background: transparent; }
+
+/* the money counter (lower left) ticks up and flashes on a win */
+.sb-dong.score-bump {
+  animation: scoreBump 0.6s ease;
+}
+@keyframes scoreBump {
+  0%   { transform: scale(1); }
+  30%  { transform: scale(1.35); color: #fde68a; }
+  100% { transform: scale(1); }
 }

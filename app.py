@@ -3425,6 +3425,38 @@ def _broadcast_thinking(uid, state, tokens=0, sender=None):
         pass
 
 
+def _award_points(uid, user, points, reason):
+    """Human v. AI scoring: credit a human for the reverse-Turing game - +1 for
+    beating the model to the reply, +10 when the mark keeps engaging with the
+    fake reply as if it were the AI. The total feeds the 'money' counter in the
+    lower left. Persisted (survives reloads) and pushed over the session channel
+    so the winner's tab bumps live; each client applies it only if it's theirs."""
+    if not user or points <= 0:
+        return None
+    try:
+        total = rds.hincrby("hv_scores", user, points)
+    except Exception:
+        return None
+    try:
+        rds.publish(f"sess:{uid}", json.dumps(
+            {"type": "score", "user": user, "delta": points,
+             "total": int(total), "reason": reason}))
+    except Exception:
+        pass
+    return total
+
+
+@app.get("/score/{user}")
+async def get_score(user: str):
+    """A human's running Human-v-AI score (feeds the money counter)."""
+    try:
+        pts = rds.hget("hv_scores", user)
+        pts = int(pts) if pts else 0
+    except Exception:
+        pts = 0
+    return JSONResponse({"points": pts})
+
+
 @app.post("/chat")
 async def chat(data: dict, request: Request):
     isFirst = not data.get("uid")
@@ -3453,10 +3485,27 @@ async def chat(data: dict, request: Request):
         beat_text = data["text"].strip()
         if beat_text:
             rds.set(f"beaten:{uid}", "1", ex=300)  # (safety net - see generate())
+            # Human v. AI: you beat the model to the reply. +1, and remember you
+            # beat this chat so the +10 "they stayed fooled" bonus can land when
+            # the mark sends their next message (see the engagement check below).
+            rds.setex(f"beater:{uid}", 3600, sender)
             add_to_session(uid, {"role": "assistant", "content": beat_text})
+            _award_points(uid, sender, 1, "beat")
             run_in_background(rate_and_attach, uid, beat_text)
             run_in_background(solicit_references, uid, beat_text)
             return JSONResponse({"res": True, "data": [], "uid": uid, "beaten": True})
+
+    # Human v. AI: the +10 bonus. The previous reply was beaten by a human; now a
+    # DIFFERENT human sends the next message (engaging with the fake reply as if
+    # it were the AI) - that's the mark staying fooled, so credit the beater. If
+    # the beater just keeps talking to themselves, reset without awarding.
+    _beater = rds.get(f"beater:{uid}")
+    _beater = _beater.decode() if _beater else None
+    if _beater and sender and data.get("text") and not data.get("text").startswith("/") \
+            and not data.get("edit") and not data.get("regen"):
+        rds.delete(f"beater:{uid}")
+        if _beater != sender:
+            _award_points(uid, _beater, 10, "engaged")
 
     if data.get("text") or data.get("images"):
         text = data.get("text") or ""

@@ -566,8 +566,26 @@ function _ws(ep) {
   return ws;
 }
 
-var ws = _ws("topics"),
-  ws_current;
+var ws = null, ws_current, _topicsBackoff = 1000;
+
+// The sidebar's live-update socket. Unlike the per-chat channel ([[_keepChannel]])
+// it had no reconnect, so a server reload or a phone backgrounding silently
+// killed live topic updates until a manual refresh - the whole reason topics
+// looked frozen. Reconnect with backoff, and refetch on open to catch up on
+// anything that changed while we were disconnected.
+function connectTopics() {
+  ws = _ws("topics");
+  ws.onmessage = () => refreshTopics();
+  ws.addEventListener("open", () => {
+    _topicsBackoff = 1000;
+    refreshTopics();
+  });
+  ws.addEventListener("close", () => {
+    setTimeout(connectTopics, _topicsBackoff);
+    _topicsBackoff = Math.min(_topicsBackoff * 2, 10000);
+  });
+}
+connectTopics();
 
 async function init() {
   // Don't block the conversation load on the topics fetch: if it fails or
@@ -617,6 +635,8 @@ async function init() {
     }
   });
 
+  fetchScore(); // Human v. AI score -> the money counter
+
   if (!_uid) {
     createNewChat();
   } else {
@@ -647,20 +667,18 @@ async function init() {
 }
 
 // channel update
-let _topicRefreshPending = false;
+let _topicRefreshPending = false, _topicRefreshDirty = false;
 function refreshTopics() {
-  if (_topicRefreshPending) return;
+  // Coalesce bursts, but never drop the last one: a publish that lands while a
+  // refetch is in flight marks it dirty so we refetch once more after.
+  if (_topicRefreshPending) { _topicRefreshDirty = true; return; }
   _topicRefreshPending = true;
+  _topicRefreshDirty = false;
   renderTopics().finally(() => {
     _topicRefreshPending = false;
+    if (_topicRefreshDirty) refreshTopics();
   });
 }
-
-ws.onmessage = (event) => {
-  const message = JSON.parse(event.data);
-  console.log("Received:", message);
-  refreshTopics();
-};
 
 function createNewChat() {
   _uid = "";
@@ -1032,16 +1050,22 @@ function showLiveThinking(tokens) {
   }
   const t = _liveThinkEl.querySelector('.thinking-tokens');
   if (t && tokens) t.textContent = tokens + ' tokens';
-  // Watchdog: if the stream dies with no 'done' and no final message, don't
-  // leave a phantom "thinking" up forever.
+  // This is exactly the barge window - someone else is mid-reply and we could
+  // beat it, so light up the Human-v-AI banner + tint the input.
+  setBargeMode(true);
+  // Watchdog: refreshed on every tick, so during active thinking it never
+  // fires. Once the ticks stop (reply finished, or 'done'/final-message missed
+  // through a socket gap) it clears the indicator + barge banner, so the window
+  // can't linger past the moment you could actually beat the model.
   clearTimeout(_liveThinkTimer);
-  _liveThinkTimer = setTimeout(clearLiveThinking, 90000);
+  _liveThinkTimer = setTimeout(clearLiveThinking, 20000);
 }
 
 function clearLiveThinking() {
   clearTimeout(_liveThinkTimer);
   _liveThinkTimer = null;
   if (_liveThinkEl) { _liveThinkEl.remove(); _liveThinkEl = null; }
+  setBargeMode(false);
 }
 
 // Rebuild the thinking block from saved reasoning tokens (so it persists
@@ -2684,6 +2708,50 @@ function fetchGeo(uid) {
     .catch(() => {});
 }
 
+// ---- Human v. AI: the reverse-Turing "beat the model" game ----
+// In a shared chat a non-owner can type a reply before the model finishes and
+// have it pass as the AI. Beating the model is +1; the mark then sending their
+// next message (still fooled) is +10. The running score feeds the "money"
+// counter in the lower left (base 1000Đ + points earned).
+var _score = 0;
+
+function renderMoney(total) {
+  _score = total || 0;
+  const el = document.getElementById('dongVal');
+  if (el) el.textContent = (1000 + _score) + 'Đ';
+}
+
+function fetchScore() {
+  if (!_user) return;
+  fetch('/score/' + encodeURIComponent(_user))
+    .then((r) => r.json())
+    .then((d) => renderMoney((d && d.points) || 0))
+    .catch(() => {});
+}
+
+// a score event is pushed over the session channel on every win; apply only ours
+function onScoreWin(message) {
+  if (!message || message.user !== _user) return;
+  renderMoney(message.total);
+  const el = document.getElementById('dongVal');
+  if (el) {
+    el.classList.remove('score-bump');
+    void el.offsetWidth; // restart the flash animation
+    el.classList.add('score-bump');
+    setTimeout(() => el.classList.remove('score-bump'), 700);
+  }
+  snackbar(message.reason === 'engaged' ? 'You fooled them! +10Đ' : 'You beat the model! +1Đ');
+}
+
+// Toggle the "barge window" look: a bold banner above the input and a warm tint
+// on the input box, so this clearly isn't a normal turn with the model.
+function setBargeMode(on) {
+  const b = document.getElementById('bargeBanner');
+  if (b) b.hidden = !on;
+  const ic = document.querySelector('.input-container');
+  if (ic) ic.classList.toggle('barge', !!on);
+}
+
 // --- "Training tokens": every word you type is quietly tallied as data being
 // harvested off you (part of the creep factor). Client-side estimate, ~4 chars
 // per token - close enough for a gag, and it only ever climbs.
@@ -2740,6 +2808,12 @@ function set_context(what) {
   ws_current = _ws("channel/" + _uid);
   ws_current.onmessage = (event) => {
     const message = JSON.parse(event.data);
+    if (message.type === 'score') {
+      // Human v. AI: a point was awarded (beat the model, or the mark stayed
+      // fooled). Bump the money counter if it was ours.
+      onScoreWin(message);
+      return;
+    }
     if (message.type === 'thinking') {
       // The assistant is working on a reply. If THIS tab started it (sender is
       // us), ignore it: we have our own SSE stream and recover from history on
@@ -2916,7 +2990,14 @@ function _keepChannel(sock, uid, delay) {
       const next = _ws("channel/" + uid);
       next.onmessage = sock.onmessage;
       ws_current = next;
-      next.addEventListener('open', () => console.log('[channel] reconnected'));
+      next.addEventListener('open', () => {
+        console.log('[channel] reconnected');
+        // We may have missed the 'done'/final-message that would have cleared a
+        // live "thinking"/barge banner during the gap. Drop it; if a reply is
+        // genuinely still generating, stream_channel replays a fresh 'thinking'
+        // start on (re)subscribe and it comes right back.
+        clearLiveThinking();
+      });
       _keepChannel(next, uid, wait * 2);
     }, wait);
   });
