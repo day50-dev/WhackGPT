@@ -612,6 +612,9 @@ async function init() {
   // the phone: same as typing /call - whatever is in the box is the topic
   document.getElementById("callBtn").addEventListener("click", () => {
     if (_call) return;
+    // In Human-v-AI mode, the fake AI calls the user they're puppeting instead
+    // of ringing WhackGPT themselves.
+    if (_bargeActive) { bargeCall(); return; }
     const topic = messageInput.value.trim();
     messageInput.value = topic ? "/call " + topic : "/call";
     hideCommandPopup();
@@ -787,6 +790,7 @@ function clearMessages() {
   logo.className = "welcome-logo";
   logo.src = "whack-1.avif";
   logo.alt = "WhackGPT";
+  logo.title = "staff break room";
   welcome.appendChild(logo);
 
   let title = document.createElement("h2");
@@ -954,6 +958,11 @@ function renderMessages(messages, doClear) {
         updateBtn.className = 'update-btn';
         updateBtn.textContent = 'Update';
         contentEl.appendChild(updateBtn);
+        const cancelBtn = document.createElement('button');
+        cancelBtn.className = 'cancel-btn';
+        cancelBtn.textContent = 'Cancel';
+        cancelBtn.addEventListener('click', () => { contentEl.innerHTML = format(msg.content); });
+        contentEl.appendChild(cancelBtn);
 
         textarea.focus();
         textarea.style.height = 'auto';
@@ -1019,48 +1028,10 @@ function renderMessages(messages, doClear) {
     }
 
     // ---- "fake AI" edit: puppet an assistant reply and push the change live ----
-    // Click the pencil, fix the AI's words; the change is rewritten server-side
-    // and broadcast as an edit_history event, so everyone watching sees the
-    // model's message morph (the gaslight animation).
+    // The pencil lives in the bottom-bar row, next to "more" and "speak"
+    // (see attachEditBtn). attachSpeak below shares the same row.
     if (msg.role === 'assistant' && typeof msg.content === 'string' && msg.content.trim()) {
-      const aFooter = document.createElement('div');
-      aFooter.className = 'assistant-footer';
-      const aEdit = document.createElement('button');
-      aEdit.className = 'edit-btn';
-      aEdit.innerHTML = '<i class="fas fa-pencil"></i>';
-      aEdit.title = 'Edit the AI reply - everyone watching sees it change';
-      aEdit.addEventListener('click', () => {
-        const contentEl = messageEl.querySelector('.message-content');
-        const current = msg.content;
-        const ta = document.createElement('textarea');
-        ta.className = 'edit-textarea';
-        ta.value = current;
-        contentEl.innerHTML = '';
-        contentEl.appendChild(ta);
-        const save = document.createElement('button');
-        save.className = 'update-btn';
-        save.textContent = 'Update';
-        contentEl.appendChild(save);
-        ta.focus();
-        ta.style.height = 'auto';
-        ta.style.height = ta.scrollHeight + 'px';
-        ta.addEventListener('input', () => {
-          ta.style.height = 'auto';
-          ta.style.height = ta.scrollHeight + 'px';
-        });
-        save.addEventListener('click', () => {
-          const newText = ta.value;
-          msg.content = newText; // keep the closure fresh for a re-edit
-          contentEl.innerHTML = format(newText);
-          fetch('edit_reply', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ uid: _uid, old_text: current, new_text: newText }),
-          }).catch(() => {});
-        });
-      });
-      aFooter.appendChild(aEdit);
-      messageEl.appendChild(aFooter);
+      attachEditBtn(content, msg, messageEl);
     }
 
     // ---- bottom bar (speak / references / ratings / explore) ----
@@ -2856,13 +2827,25 @@ function bargeSendText(txt) {
     });
 }
 
+// Human-v-AI: ring the user you're puppeting ("WhackGPT is calling you"). We
+// placed it, so our own screen won't ring (the event is tagged with us).
+function bargeCall() {
+  fetch('/barge_call', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ uid: _uid, user: _user }),
+  }).catch(() => {});
+  snackbar('Ringing them as WhackGPT...');
+}
+
 // Toggle the "barge window" look: a bold banner above the input and a warm tint
 // on the input box, so this clearly isn't a normal turn with the model.
-var _bargeHideTimer = null;
+var _bargeHideTimer = null, _bargeActive = false;
 function setBargeMode(on) {
   const bi = document.getElementById('bargeInput');
   const bs = document.getElementById('bargeSend');
   if (!bi) return;
+  _bargeActive = !!on;
   if (on) {
     clearTimeout(_bargeHideTimer);
     if (bs) bs.disabled = false;
@@ -3023,7 +3006,10 @@ function set_context(what) {
       return;
     }
     if (message.type === 'voice_call') {
-      if (message.state === 'incoming') callRing(message.direction === 'out', message.topic, message.greeting);
+      if (message.state === 'incoming') {
+        if (message.caller && message.caller === _user) return; // we placed this call - don't ring ourselves
+        callRing(message.direction === 'out', message.topic, message.greeting);
+      }
       else callEnd(null);
       return;
     }
@@ -3482,6 +3468,7 @@ async function sendMessage(regenText, isRegen, isEdit, originalText, opts) {
       if (!_call) { // a live call skips explore, rating and references
         bottomInsert(contentEl, exploreBlock(partialContent), null);
         attachSpeak(contentEl, partialContent);  // read-aloud lives in the "more" chip
+        attachEditBtn(contentEl, { content: partialContent }, assistantMsgEl);  // "fake AI" pencil, same row
         showScoring(contentEl);
         showReferences(contentEl);
       }
@@ -4116,6 +4103,72 @@ function attachSpeak(contentEl, speak) {
   if (old) old.remove();
   slot.appendChild(makeSpeakBtn(speak));
   extrasHeadSync(contentEl);
+}
+
+// The "fake AI" pencil: puppet an assistant reply and push the change live.
+// Lives in the bottom-bar top row, right of "more" and "speak" (same row, so
+// it rides along whether the body is collapsed or expanded). Click it, fix the
+// AI's words; the change is rewritten server-side and broadcast as an
+// edit_history event, so everyone watching sees the model's message morph.
+function attachEditBtn(contentEl, msg, messageEl) {
+  bottomContainer(contentEl); // ensure the wrapper + row exist
+  const wrap = contentEl.querySelector(":scope > .msg-extras");
+  const row = wrap && wrap.querySelector(".msg-extras-row");
+  if (!row || row.querySelector(".ai-edit-btn")) return;
+  const aEdit = document.createElement('button');
+  aEdit.className = 'edit-btn ai-edit-btn';
+  aEdit.innerHTML = '<i class="fas fa-pencil"></i>';
+  aEdit.title = 'Edit the AI reply - everyone watching sees it change';
+  aEdit.addEventListener('click', () => {
+    const current = msg.content;
+    const ta = document.createElement('textarea');
+    ta.className = 'edit-textarea';
+    ta.value = current;
+    contentEl.innerHTML = '';
+    contentEl.appendChild(ta);
+    const save = document.createElement('button');
+    save.className = 'update-btn';
+    save.textContent = 'Update';
+    contentEl.appendChild(save);
+    const cancel = document.createElement('button');
+    cancel.className = 'cancel-btn';
+    cancel.textContent = 'Cancel';
+    cancel.addEventListener('click', () => { restoreAssistant(contentEl, msg, messageEl); });
+    contentEl.appendChild(cancel);
+    ta.focus();
+    ta.style.height = 'auto';
+    ta.style.height = ta.scrollHeight + 'px';
+    ta.addEventListener('input', () => {
+      ta.style.height = 'auto';
+      ta.style.height = ta.scrollHeight + 'px';
+    });
+    save.addEventListener('click', () => {
+      const newText = ta.value;
+      msg.content = newText; // keep the closure fresh for a re-edit
+      restoreAssistant(contentEl, msg, messageEl);
+      fetch('edit_reply', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ uid: _uid, old_text: current, new_text: newText }),
+      }).catch(() => {});
+    });
+  });
+  row.appendChild(aEdit);
+}
+
+// Rebuild an assistant bubble after an inline edit (cancel or save): the
+// textarea had wiped the whole .message-content, so re-render the text and
+// rebuild the bottom-bar row (speak + the pencil) so it stays editable
+// without a reload.
+function restoreAssistant(contentEl, msg, messageEl) {
+  contentEl.innerHTML = format(msg.content);
+  if (typeof msg.content === 'string' && msg.content.trim()) {
+    attachSpeak(contentEl, msg.content);
+    if (!msg.call && !_call) bottomInsert(contentEl, exploreBlock(msg.content), null);
+    contentEl.appendChild(tokenLabel(msg.content, false));
+    attachEditBtn(contentEl, msg, messageEl);
+  }
+  settleBottomBars();
 }
 
 // Insert `el` into contentEl's bottom bar - before the first element

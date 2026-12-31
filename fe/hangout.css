@@ -474,3 +474,7 @@
 /* his bubble in the chat */
 .message-daddy { background: rgba(197, 138, 249, 0.12); border-left-color: #c58af9; }
 .message-daddy .harriet-name { color: #c58af9; }
+
+/* Fernando the boss - same shape, in the house blue */
+.message-fernando { background: rgba(138, 180, 248, 0.12); border-left-color: #8ab4f8; }
+.message-fernando .harriet-name { color: #8ab4f8; }

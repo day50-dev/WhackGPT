@@ -1110,6 +1110,23 @@ table {
   opacity: 0.85;
 }
 
+.cancel-btn {
+  margin-top: 0.5rem;
+  margin-left: 0.4rem;
+  background: transparent;
+  color: var(--text-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 0.5rem;
+  padding: 0.4rem 1rem;
+  cursor: pointer;
+  font-size: 0.85rem;
+}
+
+.cancel-btn:hover {
+  color: var(--text-primary);
+  border-color: var(--text-secondary);
+}
+
 .input-area {
   position: relative;
   padding: 0 1rem 1rem;
@@ -1498,6 +1515,26 @@ textarea {
 .msg-extras-speak-slot .speak-btn:disabled {
   cursor: default;
   opacity: 0.6;
+}
+/* the "fake AI" pencil sits in the same row as "more"/"speak" - pill styled to
+   match, revealed on hover like the speak button */
+.msg-extras-row .ai-edit-btn {
+  margin: 0;
+  padding: 4px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  background: var(--slightly-lighter);
+  color: var(--text-secondary);
+  font-size: 0.78rem;
+  opacity: 0;
+  transition: opacity 0.2s, background 0.15s, color 0.15s, border-color 0.15s;
+}
+.message-assistant:hover .msg-extras-row .ai-edit-btn { opacity: 0.6; }
+.msg-extras-row .ai-edit-btn:hover {
+  opacity: 1;
+  background: var(--pill-hover);
+  color: var(--primary);
+  border-color: var(--primary);
 }
 .msg-extras-chev {
   font-size: 0.62rem;
@@ -2577,4 +2614,23 @@ textarea {
   color: var(--primary);
   border-color: var(--primary);
   background: rgba(16, 163, 127, 0.08);
+}
+
+/* barge send button: match the normal send (transparent, icon-only) but in the
+   amber barge accent instead of a default white box */
+.barge-input #bargeSend {
+  background: transparent;
+  border: none;
+  color: #f59e0b;
+  cursor: pointer;
+  width: 32px;
+  height: 32px;
+  border-radius: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.barge-input #bargeSend:hover {
+  background-color: #f59e0b;
+  color: #1a1206;
 }
