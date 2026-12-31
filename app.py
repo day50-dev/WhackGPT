@@ -5812,14 +5812,42 @@ def breakroom_messages(who, transcript, mode="line"):
         spk = BREAKROOM_CAST.get(row.get("who"), (row.get("who") or "",))[0]
         txt = (row.get("text") or "").strip()
         if txt:
-            msgs.append({"role": "user", "content": f"{spk}: {txt}"})
-    msgs.append({"role": "user", "content": "(your turn - say your line)"})
+            label = "The customer" if row.get("who") == "you" else spk
+            msgs.append({"role": "user", "content": f"{label}: {txt}"})
+    # For a brush-off or a reaction, the whole point is that the customer just
+    # said something specific - put it in front of the model so the line
+    # actually answers them instead of a canned "we're on break".
+    if mode in ("refuse", "react"):
+        cust = ""
+        for row in reversed(transcript or []):
+            if row.get("who") == "you" and (row.get("text") or "").strip():
+                cust = row["text"].strip()
+                break
+        if mode == "refuse":
+            turn = (f'The customer just said to you: "{cust}". Answer THEM directly - '
+                    "brush them off in character, one short sentence." if cust else
+                    "The customer just tried to get your attention. Brush them off "
+                    "directly, in character, one short sentence.")
+        else:
+            turn = (f'The customer just butted in with: "{cust}". Say one short line to '
+                    "your coworkers reacting to that, then it's back to the break." if cust else
+                    "The customer just butted in. Say one short line to your coworkers "
+                    "about the interruption.")
+        msgs.append({"role": "user", "content": turn})
+    else:
+        msgs.append({"role": "user", "content": "(your turn - say your line)"})
     return msgs
 
 
 def _clean_breakroom(text):
     """The same tidy-up _chat_line applies to a finished line."""
-    text = re.sub(r"<think>.*?</think>", "", text or "", flags=re.S).strip()
+    text = re.sub(r"<think>.*?</think>", "", text or "", flags=re.S)
+    # Reasoning models often leak the chain-of-thought with only a CLOSING
+    # </think> (no opening tag), e.g. "toupper </think> Ooh, yes...". The paired
+    # strip above misses that, so keep only what follows the LAST </think>.
+    if "</think>" in text:
+        text = text.rsplit("</think>", 1)[-1]
+    text = re.sub(r"</?think>", "", text).strip()
     return _unquote(_unemail(_strip_parens_lines(_unlabel_lines(text))).strip())
 
 

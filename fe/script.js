@@ -729,6 +729,7 @@ function createNewChat() {
   if (keepSurvey !== null) localStorage.setItem("whacksurveydone", keepSurvey);
   if (keepJacob !== null) localStorage.setItem("whackjacob", keepJacob);
   activeGame = null;
+  clearLiveThinking(); // drop any barge banner/indicator from the chat we left
   clearMessages();
   updateGamePlaceholder();
 }
@@ -1084,6 +1085,7 @@ var _liveThinkEl = null, _liveThinkTimer = null;
 
 function showLiveThinking(tokens) {
   if (_streamActive) return; // our own tab already renders the real block
+  if (!_uid) return; // no active channel (welcome / new chat) - never show the barge window here
   // If a history load (innerHTML="") detached the node, drop the stale ref so
   // the next tick re-appends it.
   if (_liveThinkEl && !_liveThinkEl.isConnected) _liveThinkEl = null;

@@ -206,7 +206,11 @@
               });
             }
             buf += s;
-            textEls[who].textContent = buf;
+            // reasoning models leak the chain-of-thought with a bare </think>
+            // (no opening tag); show only what follows the last one so the
+            // think tail never flashes mid-stream (server cleans the final line)
+            const _ti = buf.lastIndexOf('</think>');
+            textEls[who].textContent = _ti === -1 ? buf : buf.slice(_ti + 8);
             body().scrollTop = body().scrollHeight;
           },
           onDone: function (text) {
@@ -286,9 +290,12 @@
     // 1) someone brushes you off (the race renders their row itself)
     const brush = await race(Object.keys(CAST), "refuse");
     if (!panel) return;
-    // 2) a coworker reacts to the interruption
+    // 2) a coworker reacts to the interruption - never the one who just spoke
+    // (brush can resolve null if its line failed checks, so also exclude
+    // whoever actually holds the last line, so the brush-off isn't echoed)
+    const lastWho = lines.length ? lines[lines.length - 1].who : null;
     const others = shuffle(Object.keys(CAST).filter(function (w) {
-      return !brush || brush.who !== w;
+      return w !== lastWho && (!brush || brush.who !== w);
     })).slice(0, 2);
     await race(others, "react");
     if (!panel) return;
