@@ -575,7 +575,13 @@ var ws = null, ws_current, _topicsBackoff = 1000;
 // anything that changed while we were disconnected.
 function connectTopics() {
   ws = _ws("topics");
-  ws.onmessage = () => refreshTopics();
+  ws.onmessage = (event) => {
+    let m = null;
+    try { m = JSON.parse(event.data); } catch (e) {}
+    // a barge nudge: decorate the chat's row instead of refetching the list
+    if (m && m.type === "thinking") { onSidebarThinking(m); return; }
+    refreshTopics();
+  };
   ws.addEventListener("open", () => {
     _topicsBackoff = 1000;
     refreshTopics();
@@ -636,6 +642,34 @@ async function init() {
   });
 
   fetchScore(); // Human v. AI score -> the money counter
+
+  // The barge ("Human v. AI") input: a separate box so a reply typed as the AI
+  // is never left sitting in the normal input to be sent in the wrong role.
+  const bargeForm = document.getElementById('bargeForm');
+  const bargeInputEl = document.getElementById('bargeMessageInput');
+  if (bargeForm && bargeInputEl) {
+    bargeForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const bs = document.getElementById('bargeSend');
+      if (bs && bs.disabled) return; // window already closed
+      const txt = bargeInputEl.value.trim();
+      if (!txt) return;
+      bargeInputEl.value = '';
+      bargeInputEl.style.height = 'auto';
+      bargeSendText(txt);
+    });
+    bargeInputEl.addEventListener('input', () => {
+      bargeInputEl.style.height = 'auto';
+      bargeInputEl.style.height = bargeInputEl.scrollHeight + 'px';
+    });
+    bargeInputEl.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        if (bargeForm.requestSubmit) bargeForm.requestSubmit();
+        else bargeForm.dispatchEvent(new Event('submit', { cancelable: true }));
+      }
+    });
+  }
 
   if (!_uid) {
     createNewChat();
@@ -700,6 +734,9 @@ function loadChat(chatId) {
   _uid = chatId;
   set_context(_uid); // Update the context with the chat ID
   clearLiveThinking(); // drop any stale indicator from the chat we're leaving
+  clearTimeout(_bargeTimers[chatId]);
+  _bargeLive.delete(chatId); // you're here now - stop nudging this row
+  decorateBarge(chatId, false);
 
   fetch(`/history/${chatId}`)
     .then((response) => response.json())
@@ -981,6 +1018,51 @@ function renderMessages(messages, doClear) {
       messageEl.appendChild(footer);
     }
 
+    // ---- "fake AI" edit: puppet an assistant reply and push the change live ----
+    // Click the pencil, fix the AI's words; the change is rewritten server-side
+    // and broadcast as an edit_history event, so everyone watching sees the
+    // model's message morph (the gaslight animation).
+    if (msg.role === 'assistant' && typeof msg.content === 'string' && msg.content.trim()) {
+      const aFooter = document.createElement('div');
+      aFooter.className = 'assistant-footer';
+      const aEdit = document.createElement('button');
+      aEdit.className = 'edit-btn';
+      aEdit.innerHTML = '<i class="fas fa-pencil"></i>';
+      aEdit.title = 'Edit the AI reply - everyone watching sees it change';
+      aEdit.addEventListener('click', () => {
+        const contentEl = messageEl.querySelector('.message-content');
+        const current = msg.content;
+        const ta = document.createElement('textarea');
+        ta.className = 'edit-textarea';
+        ta.value = current;
+        contentEl.innerHTML = '';
+        contentEl.appendChild(ta);
+        const save = document.createElement('button');
+        save.className = 'update-btn';
+        save.textContent = 'Update';
+        contentEl.appendChild(save);
+        ta.focus();
+        ta.style.height = 'auto';
+        ta.style.height = ta.scrollHeight + 'px';
+        ta.addEventListener('input', () => {
+          ta.style.height = 'auto';
+          ta.style.height = ta.scrollHeight + 'px';
+        });
+        save.addEventListener('click', () => {
+          const newText = ta.value;
+          msg.content = newText; // keep the closure fresh for a re-edit
+          contentEl.innerHTML = format(newText);
+          fetch('edit_reply', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ uid: _uid, old_text: current, new_text: newText }),
+          }).catch(() => {});
+        });
+      });
+      aFooter.appendChild(aEdit);
+      messageEl.appendChild(aFooter);
+    }
+
     // ---- bottom bar (speak / references / ratings / explore) ----
     // Same shared wrapper + insert helpers as the live path, so a rendered
     // message and a live reply get the identical bar.
@@ -1123,6 +1205,7 @@ function topicItemEl(id, title, ts) {
   }
   topicItem.dataset.id = id;
   topicItem.dataset.ts = ts || 0;
+  if (_bargeLive.has(id) && id !== _uid) topicItem.classList.add("barge-live");
 
   const titleEl = document.createElement("span");
   titleEl.className = "topic-title";
@@ -2715,10 +2798,11 @@ function fetchGeo(uid) {
 // counter in the lower left (base 1000Đ + points earned).
 var _score = 0;
 
+var MONEY_BASE = 10; // everyone starts with a little; the rest is earned by playing
 function renderMoney(total) {
   _score = total || 0;
   const el = document.getElementById('dongVal');
-  if (el) el.textContent = (1000 + _score) + 'Đ';
+  if (el) el.textContent = (MONEY_BASE + _score) + 'Đ';
 }
 
 function fetchScore() {
@@ -2743,13 +2827,97 @@ function onScoreWin(message) {
   snackbar(message.reason === 'engaged' ? 'You fooled them! +10Đ' : 'You beat the model! +1Đ');
 }
 
+// Send a barge reply: you're masquerading as the AI, so show it as the MODEL on
+// your own screen right away (not as your user message), mark it a barge attempt
+// so the server never falls through to a normal reply, and undo the optimistic
+// bubble if the window had already closed.
+function bargeSendText(txt) {
+  renderMessages([{ role: 'assistant', content: txt }]);
+  const bubble = messagesContainer.lastElementChild;
+  _lastStreamedContent = txt; // dedupe the server's echo of the stored beat
+  fetch('chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ uid: _uid, text: txt, user: _user, now: localNow(), barge: true }),
+  })
+    .then((r) => r.json())
+    .then((d) => {
+      if (d && d.beaten) {
+        setBargeMode(false); // you won this one - close the window
+      } else {
+        if (bubble && bubble.remove) bubble.remove(); // too slow / not eligible
+        _lastStreamedContent = null;
+        snackbar('Too slow - the model got there first.');
+      }
+    })
+    .catch(() => {
+      if (bubble && bubble.remove) bubble.remove();
+      _lastStreamedContent = null;
+    });
+}
+
 // Toggle the "barge window" look: a bold banner above the input and a warm tint
 // on the input box, so this clearly isn't a normal turn with the model.
+var _bargeHideTimer = null;
 function setBargeMode(on) {
-  const b = document.getElementById('bargeBanner');
-  if (b) b.hidden = !on;
-  const ic = document.querySelector('.input-container');
-  if (ic) ic.classList.toggle('barge', !!on);
+  const bi = document.getElementById('bargeInput');
+  const bs = document.getElementById('bargeSend');
+  if (!bi) return;
+  if (on) {
+    clearTimeout(_bargeHideTimer);
+    if (bs) bs.disabled = false;
+    if (bi.hidden) {
+      bi.hidden = false;
+      bi.classList.add('gone'); // start off-screen, then slide up into place
+      requestAnimationFrame(() => requestAnimationFrame(() => bi.classList.remove('gone')));
+    } else {
+      bi.classList.remove('gone');
+    }
+  } else {
+    if (bi.hidden) return; // already closed
+    // The window closed. Disable the send so a reply you were typing "as the
+    // AI" can't go out as a normal user message (which would ruin the bit),
+    // then slide the box off to reveal the normal input below.
+    if (bs) bs.disabled = true;
+    bi.classList.add('gone');
+    clearTimeout(_bargeHideTimer);
+    _bargeHideTimer = setTimeout(() => {
+      bi.hidden = true;
+      const bmi = document.getElementById('bargeMessageInput');
+      if (bmi) { bmi.value = ''; bmi.style.height = 'auto'; } // discard the half-typed reply
+    }, 380);
+  }
+}
+
+// Sidebar nudge: a chat somewhere is mid-reply and you could beat it, so pulse
+// its row to say "go here". Driven by compact on/off events on the topics
+// channel. We only light rows for chats actually in the sidebar (topicMap).
+var _bargeLive = new Set(), _bargeTimers = {};
+
+function decorateBarge(uid, on) {
+  const item = topicMap[uid];
+  if (item) item.classList.toggle('barge-live', on);
+}
+
+function onSidebarThinking(m) {
+  if (!m || !m.uid) return;
+  const uid = m.uid;
+  // not the chat you're already in, and not your own reply (can't beat yourself)
+  const on = m.state === 'on' && uid !== _uid && m.sender !== _user;
+  clearTimeout(_bargeTimers[uid]);
+  if (on) {
+    _bargeLive.add(uid);
+    decorateBarge(uid, true);
+    // self-heal: if the 'off' (done) is ever missed, drop it after the
+    // heartbeats would have stopped.
+    _bargeTimers[uid] = setTimeout(() => {
+      _bargeLive.delete(uid);
+      decorateBarge(uid, false);
+    }, 12000);
+  } else {
+    _bargeLive.delete(uid);
+    decorateBarge(uid, false);
+  }
 }
 
 // --- "Training tokens": every word you type is quietly tallied as data being
@@ -3242,6 +3410,23 @@ async function sendMessage(regenText, isRegen, isEdit, originalText, opts) {
               // ...and made-up image references ({image: /images/x.svg}) -
               // same rule as the server's _FAKE_IMAGE_REF_RE.
               partialContent = partialContent.replace(FAKE_IMAGE_REF_RE, "");
+              // Inline chain-of-thought leaking into content (a bare </think>
+              // with no open tag, mostly on the post-tool-call pass) - route it
+              // to the thinking block and keep only the real answer, mirroring
+              // the server's _route_inline_think. Mutating partialContent keeps
+              // _lastStreamedContent clean so the server's cleaned echo matches
+              // (no duplicate bubble).
+              const _ti = partialContent.lastIndexOf('</think>');
+              if (_ti !== -1) {
+                const lead = partialContent.slice(0, _ti).replace(/<\/?think>/g, '').trim();
+                if (lead) {
+                  hasThinking = true;
+                  thinkingContent = lead;
+                  thinkingTextEl.textContent = lead;
+                  thinkingTokensEl.textContent = Math.max(1, Math.round(lead.length / 4)) + ' tokens';
+                }
+                partialContent = partialContent.slice(_ti + 8);
+              }
               // hide a tool call leaking as XML-ish text while it streams
               // ([draw_diagram]<arg_key>..., <tool_call>...) - the server runs
               // it and wipes the bubble when the stream ends

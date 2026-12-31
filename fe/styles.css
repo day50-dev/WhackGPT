@@ -2506,3 +2506,75 @@ textarea {
   30%  { transform: scale(1.35); color: #fde68a; }
   100% { transform: scale(1); }
 }
+
+/* a chat mid-reply that you could barge: pulse its sidebar row ("go here") */
+.topic-item.barge-live {
+  position: relative;
+  animation: bargeRowPulse 1.5s ease-in-out infinite;
+}
+.topic-item.barge-live::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 3px;
+  height: 58%;
+  border-radius: 2px;
+  background: #f59e0b;
+  animation: bargeBarBlink 1.1s ease-in-out infinite;
+}
+@keyframes bargeRowPulse {
+  0%, 100% { background-color: transparent; }
+  50%      { background-color: rgba(245, 158, 11, 0.12); }
+}
+@keyframes bargeBarBlink {
+  0%, 100% { opacity: 0.35; }
+  50%      { opacity: 1; }
+}
+
+/* The barge input overlays the normal input and slides off to reveal it when
+   the window closes - so a reply half-typed "as the AI" can't be sent in the
+   wrong role once the moment has passed. */
+.input-swap {
+  position: relative;
+}
+.barge-input {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 3;
+  transform: translateY(0);
+  opacity: 1;
+  transition: transform 0.35s ease, opacity 0.35s ease;
+}
+.barge-input[hidden] { display: none; }
+.barge-input.gone {
+  transform: translateY(135%);
+  opacity: 0;
+  pointer-events: none;
+}
+.barge-input #bargeSend:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+/* "fake AI" edit affordance on assistant replies (hover on desktop, always
+   visible on touch) - lets you puppet the model's words and push the change
+   live to everyone watching. */
+.assistant-footer {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.25rem;
+}
+@media (hover: hover) {
+  .assistant-footer { opacity: 0; transition: opacity 0.2s; }
+  .message-assistant:hover .assistant-footer { opacity: 1; }
+}
+.message-assistant .edit-btn:hover {
+  color: var(--primary);
+  border-color: var(--primary);
+  background: rgba(16, 163, 127, 0.08);
+}

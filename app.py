@@ -559,9 +559,40 @@ def _command_list():
 
 # row should be typed liked
 # {role: assistant/user, content: text}
+def _route_inline_think(row):
+    """Keep the model's chain-of-thought out of the saved/broadcast reply.
+
+    Some passes - notably the continuation after a tool call - emit the thinking
+    inline in the assistant content instead of the reasoning channel, often with
+    a bare closing </think> and no opening tag. Pull it out and fold it into the
+    row's reasoning so it shows in the thinking block, not as the reply. Only
+    touches assistant rows whose string content actually carries a </think>."""
+    if not isinstance(row, dict) or row.get("role") != "assistant":
+        return row
+    c = row.get("content")
+    if not isinstance(c, str) or "</think>" not in c:
+        return row
+    lead = []
+    body = re.sub(r"<think>(.*?)</think>", lambda m: lead.append(m.group(1)) or "", c, flags=re.S)
+    if "</think>" in body:  # dangling close: everything before the LAST one is reasoning
+        head, _, tail = body.rpartition("</think>")
+        lead.append(head)
+        body = tail
+    body = body.strip()
+    if not body:
+        return row  # all reasoning, no answer - keep the raw rather than save empty
+    row["content"] = body
+    reasoning = "\n".join(p.strip() for p in lead if p and p.strip())
+    if reasoning:
+        existing = row.get("reasoning") or ""
+        row["reasoning"] = (reasoning + ("\n" + existing if existing else "")).strip()
+    return row
+
+
 def add_to_session(sess, row=None):
     key = f"sess:{sess}"
     if row:
+        row = _route_inline_think(row)
         rds.lpush(key, json.dumps(row))
         rds.publish(key, json.dumps(row))
 
@@ -3397,6 +3428,21 @@ _FAKE_IMAGE_REF_RE = re.compile(
 )
 
 
+_convos_hb = {}  # per-uid last sidebar-heartbeat time, so convos isn't flooded
+
+
+def _publish_sidebar_thinking(uid, state, sender):
+    """A compact on/off nudge on the global topics channel so every client can
+    decorate that chat's sidebar row as 'beat-able' (go here, beat the model)."""
+    try:
+        if state == "off":
+            _convos_hb.pop(uid, None)
+        rds.publish(_topicList, json.dumps(
+            {"type": "thinking", "uid": uid, "state": state, "sender": sender or ""}))
+    except Exception:
+        pass
+
+
 def _broadcast_thinking(uid, state, tokens=0, sender=None):
     """Tell other viewers of a shared chat that the assistant is working.
 
@@ -3421,6 +3467,18 @@ def _broadcast_thinking(uid, state, tokens=0, sender=None):
         rds.publish(f"sess:{uid}", json.dumps(
             {"type": "thinking", "state": state, "tokens": int(tokens),
              "uid": uid, "sender": sender or ""}))
+        # Nudge the sidebar (global topics channel) so the chat's row lights up.
+        # Edges always; thinking ticks only as a coarse heartbeat (<=1 / 4s per
+        # chat) so a long generation stays lit without flooding every client.
+        if state == "start":
+            _publish_sidebar_thinking(uid, "on", sender)
+        elif state == "done":
+            _publish_sidebar_thinking(uid, "off", sender)
+        else:
+            now = time.time()
+            if now - _convos_hb.get(uid, 0) >= 4:
+                _convos_hb[uid] = now
+                _publish_sidebar_thinking(uid, "on", sender)
     except Exception:
         pass
 
@@ -3455,6 +3513,36 @@ async def get_score(user: str):
     except Exception:
         pts = 0
     return JSONResponse({"points": pts})
+
+
+@app.post("/edit_reply")
+async def edit_reply(data: dict):
+    """Puppet the AI: rewrite an assistant reply in place (matched by its exact
+    current text) and broadcast the change so every viewer sees the model's
+    words morph live - the same edit_history path the gaslight tool uses. Powers
+    the 'fake AI' edit button, so the human running the bit can fix the AI's
+    lines on the fly."""
+    uid = data.get("uid")
+    old = data.get("old_text")
+    new = data.get("new_text")
+    if not uid or old is None or new is None:
+        return JSONResponse({"res": False, "error": "missing fields"})
+    key = f"sess:{uid}"
+    try:
+        raw = rds.lrange(key, 0, -1)
+    except Exception:
+        return JSONResponse({"res": False})
+    for i, item in enumerate(raw):
+        try:
+            msg = json.loads(html.unescape(item.decode()))
+        except Exception:
+            continue
+        if msg.get("role") == "assistant" and isinstance(msg.get("content"), str) and msg["content"] == old:
+            msg["content"] = new
+            rds.lset(key, i, json.dumps(msg))
+            rds.publish(key, json.dumps({"type": "edit_history", "old_text": old, "new_text": new}))
+            return JSONResponse({"res": True})
+    return JSONResponse({"res": False, "error": "reply not found"})
 
 
 @app.post("/chat")
@@ -3494,6 +3582,14 @@ async def chat(data: dict, request: Request):
             run_in_background(rate_and_attach, uid, beat_text)
             run_in_background(solicit_references, uid, beat_text)
             return JSONResponse({"res": True, "data": [], "uid": uid, "beaten": True})
+
+    if data.get("barge"):
+        # An explicit barge attempt that did NOT land - the window already
+        # closed, it isn't a shared chat, or you're the owner (you can't beat
+        # your own model). Do not fall through and generate a normal reply (that
+        # would post your "as the model" line as a plain user turn); just tell
+        # the client it was too slow so it can undo its optimistic render.
+        return JSONResponse({"res": True, "data": [], "uid": uid, "beaten": False})
 
     # Human v. AI: the +10 bonus. The previous reply was beaten by a human; now a
     # DIFFERENT human sends the next message (engaging with the fake reply as if
