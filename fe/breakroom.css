@@ -72,6 +72,29 @@
   animation: shareLbFade .15s ease;
 }
 
+/* tap one of their lines -> a quick row of emoji to react with, yourself */
+.br-reactable { cursor: pointer; }
+.br-react-picker {
+  position: absolute;
+  bottom: calc(100% + 4px);
+  left: 0;
+  display: flex; gap: 2px;
+  padding: 4px 6px;
+  background: var(--slightly-lighter, #2a2a2e);
+  border: 1px solid var(--border-color, #4d4d4f);
+  border-radius: 999px;
+  box-shadow: 0 4px 16px rgba(0,0,0,.5);
+  z-index: 6;
+  animation: shareLbFade .12s ease;
+}
+.br-react-opt {
+  border: 0; background: none; cursor: pointer;
+  font-size: 20px; line-height: 1;
+  padding: 2px 3px; border-radius: 999px;
+  transition: transform .1s ease;
+}
+.br-react-opt:hover { transform: scale(1.3); }
+
 .br-body {
   flex: 1; overflow-y: auto;
   padding: 12px 12px 6px;

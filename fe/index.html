@@ -19,10 +19,10 @@
   <meta name="twitter:title" content="WhackGPT">
   <meta name="twitter:description" content="The AI that gives terrible advice with total confidence.">
   <meta name="twitter:image" content="https://www.whackgpt.com/og.jpg">
-  <link rel="stylesheet" href="styles.css?107">
+  <link rel="stylesheet" href="styles.css?116">
   <link rel="stylesheet" href="code-window.css?1">
   <link rel="stylesheet" href="gameroom.css?14">
-  <link rel="stylesheet" href="breakroom.css?4">
+  <link rel="stylesheet" href="breakroom.css?5">
   <link rel="stylesheet" href="hangout.css?31">
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
   <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
@@ -84,6 +84,10 @@
         </div>
         <input type="file" id="contactsFile" accept=".vcf,.csv,.txt" hidden>
         <div class="attach-preview" id="attachPreview"></div>
+        <div class="admin-banner" id="adminBanner" hidden>
+          <i class="fas fa-shield-halved"></i>
+          <span>Admin mode: the AI is off for this chat. Type <b>/admin-stop</b> to turn it back on.</span>
+        </div>
         <div class="input-swap" id="inputSwap">
         <div class="barge-input" id="bargeInput" hidden>
           <div class="barge-banner">
@@ -119,11 +123,14 @@
         </form>
         </div>
         <input type="file" id="fileInput" accept="image/*" multiple hidden>
+        <input type="file" id="skillFile" accept=".md,.markdown,.txt,.text,.json,.csv,.yaml,.yml,text/plain,text/markdown" hidden>
+        <div class="skill-bar" id="skillBar" hidden></div>
         <div class="share-bar" id="shareBar">
           <span class="sb-dong" id="dongVal">10Đ</span>
           <span class="sb-lie" id="sbLie">everything is a lie</span>
           <span class="sb-lie training-counter" id="trainingCounter" title="Everything you type is used to train us"></span>
           <div class="sb-right">
+            <button type="button" class="share-open" id="skillBtn" title="Give WhackGPT a skill or document for this chat"><i class="fas fa-book"></i> skill</button>
             <button type="button" class="share-open" id="gameBtn" title="Play a game"><i class="fas fa-gamepad"></i> games</button>
             <button type="button" class="share-open" id="callBtn" title="Call WhackGPT"><i class="fas fa-phone"></i> call</button>
             <button type="button" class="share-open" id="shareBtn" title="Share WhackGPT"><i class="fas fa-share-nodes"></i> share</button>
@@ -195,6 +202,40 @@
       <p class="store-lb-note">Spend the Đ you earn beating the model. It's all real, eventually.</p>
     </div>
   </div>
+  <!-- Admin portrait lightbox: tap the admin avatar to see it full-res -->
+  <div class="admin-lb" id="adminLightbox" hidden>
+    <div class="admin-lb-backdrop" id="adminLbBackdrop"></div>
+    <figure class="admin-lb-fig">
+      <img id="adminLbImg" src="" alt="admin">
+      <figcaption class="admin-lb-cap">admin</figcaption>
+    </figure>
+  </div>
+  <!-- Attach a skill/document to the current conversation -->
+  <div class="store-lb skill-lb" id="skillOverlay" hidden>
+    <div class="store-lb-backdrop" id="skillBackdrop"></div>
+    <div class="store-lb-card">
+      <div class="store-lb-head">
+        <span class="store-lb-title"><i class="fas fa-book"></i> Add a skill</span>
+        <button type="button" class="store-lb-close" id="skillClose" title="Close"><i class="fas fa-xmark"></i></button>
+      </div>
+      <div class="skill-active" id="skillActive" hidden>
+        <div class="skill-active-head"><i class="fas fa-circle-check"></i> Active in this conversation</div>
+        <div class="skill-active-list" id="skillActiveList"></div>
+      </div>
+      <p class="store-lb-note">Hand WhackGPT a skill or document for this conversation. Paste a link or the text, or upload a file.</p>
+      <input type="text" id="skillName" class="skill-input" placeholder="Name (optional)">
+      <textarea id="skillText" class="skill-textarea" placeholder="Paste a URL (https://...) or the skill text" rows="5"></textarea>
+      <div class="skill-lb-actions">
+        <button type="button" class="skill-upload" id="skillUpload"><i class="fas fa-upload"></i> Upload a file</button>
+        <span class="skill-file-name" id="skillFileName"></span>
+        <button type="button" class="skill-attach" id="skillAttach">Attach</button>
+      </div>
+      <div class="skill-catalog" id="skillCatalog" hidden>
+        <div class="skill-catalog-head">Uploaded skills</div>
+        <div class="skill-catalog-list" id="skillCatalogList"></div>
+      </div>
+    </div>
+  </div>
   <!-- The Wall: full-screen collage of every generated image -->
   <div class="wall-overlay" id="wallOverlay" hidden>
     <div class="wall-head">
@@ -212,8 +253,8 @@
   <div id="snackbar"></div>
   <script src="games.js?6"></script>
   <script src="hangout.js?38"></script>
-  <script src="script.js?255"></script>
+  <script src="script.js?271"></script>
   <script src="gameroom.js?53"></script>
-  <script src="breakroom.js?14"></script>
+  <script src="breakroom.js?19"></script>
 </body>
 </html>

@@ -33,6 +33,30 @@
   let raceToken = 0;       // stale races post nothing
   let typingEl = null;
 
+  // The room runs itself (idle chatter + listen-in both auto-generate), so left
+  // alone it'll talk and play the soundtrack forever. Cap it: 20 min after your
+  // last interaction, go quiet - cut the audio, the listen buffer, and the roll.
+  // Any interaction (open / toggle listen / say something) re-arms the clock.
+  const AUTO_QUIET_MS = 20 * 60 * 1000;
+  let quietTimer = null;
+  function armAutoQuiet() { clearTimeout(quietTimer); quietTimer = setTimeout(autoQuiet, AUTO_QUIET_MS); }
+  function autoQuiet() {
+    if (!panel) return;
+    clearTimeout(rollTimer);
+    raceToken++;            // silence any generation in flight
+    closeUserReactPicker();
+    if (listening) {        // flip the listen-in button back off
+      stopListening();
+      const btn = panel.querySelector(".br-listen");
+      if (btn) { btn.classList.remove("on"); const l = btn.querySelector("span"); if (l) l.textContent = "listen in"; }
+    }
+    const hint = document.createElement("div");
+    hint.className = "br-hint";
+    hint.textContent = "the break room went quiet. (say something or tap listen in to jump back on.)";
+    body().appendChild(hint);
+    body().scrollTop = body().scrollHeight;
+  }
+
   // ---- "listen in": one-way TTS eavesdropping. The user never gets thrown
   // back into a conversation. The realtime feel is an illusion: when listening
   // we generate lines SILENTLY (no DOM render) up to MAX_AHEAD ahead and
@@ -96,11 +120,64 @@
 
   function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
 
-  // Fill the dead zones (waiting on generation / a slow TTS fetch) with the
-  // voice-call hold jazz, so it's never dead silent between lines. Cut instantly
-  // the moment a voice is ready. (A dedicated break-room soundtrack comes later.)
-  function brHoldOn() { try { holdStart(); } catch (e) {} }
-  function brHoldOff() { try { holdKill(); } catch (e) {} }
+  // The break-room's own soundtrack, running the whole time you're listening:
+  // breakroom/001-037.opus. It's a continuous bed, NOT a dead-zone filler - it
+  // keeps playing under the room and just DUCKS way down whenever a character is
+  // talking, then rises back up in the gaps between lines.
+  //
+  // Its own radio, separate from the voice-call hold jazz. Starts on a random
+  // track, then plays through in order, wrapping; a track that ends rolls into
+  // the next. One reused <audio>, so the first tap's autoplay unlock keeps
+  // applying. Volume changes fade so the duck/rise isn't jarring.
+  const BR_TRACKS = 37, BR_VOLUME = 0.3, BR_DUCK = 0.07, BR_FADE_MS = 450;
+  let brAudio = null, brOn = false, brLast = 0, brFade = null;
+
+  function brTrackNext() {
+    const n = brLast ? (brLast % BR_TRACKS) + 1 : 1 + Math.floor(Math.random() * BR_TRACKS);
+    brLast = n;
+    brAudio.src = "breakroom/" + String(n).padStart(3, "0") + ".opus";
+    brAudio.play().catch(function (e) { console.log("[breakroom] play blocked", e); });
+  }
+
+  // One fade at a time: starting a fade cancels whichever one is running.
+  function brFadeTo(to) {
+    if (!brAudio) return;
+    clearInterval(brFade);
+    const from = brAudio.volume, t0 = Date.now();
+    brFade = setInterval(function () {
+      if (!brAudio) { clearInterval(brFade); brFade = null; return; }
+      const k = Math.min(1, (Date.now() - t0) / BR_FADE_MS);
+      brAudio.volume = from + (to - from) * k;
+      if (k >= 1) { clearInterval(brFade); brFade = null; }
+    }, 25);
+  }
+
+  // Bed up to full - between lines, and to get it going the first time.
+  function brHoldOn() {
+    try {
+      if (!brAudio) {
+        brAudio = new Audio();
+        brAudio.volume = BR_VOLUME;
+        brAudio.onended = function () { if (brOn) brTrackNext(); };
+      }
+      brOn = true;
+      if (!brAudio.src || brAudio.ended) brTrackNext();
+      else if (brAudio.paused) brAudio.play().catch(function (e) { console.log("[breakroom] play blocked", e); });
+      brFadeTo(BR_VOLUME);
+    } catch (e) {}
+  }
+
+  // Duck way down while a voice talks - keep playing, don't stop.
+  function brDuck() {
+    try { if (brAudio && brOn) brFadeTo(BR_DUCK); } catch (e) {}
+  }
+
+  // Stop entirely - leaving the room / stopping the listen-in.
+  function brHoldOff() {
+    brOn = false;
+    clearInterval(brFade); brFade = null;
+    try { if (brAudio) brAudio.pause(); } catch (e) {}
+  }
 
   // Reveal: ONE strictly-serial consumer loop. It shows a buffered line and
   // plays its audio, then AWAITS that clip finishing before it touches the next
@@ -110,17 +187,17 @@
     if (revealing) return;
     revealing = true;
     while (listening) {
-      if (!pending.length) { brHoldOn(); await sleep(100); continue; } // dead zone: jazz
+      if (!pending.length) { brHoldOn(); await sleep(100); continue; } // gap: bed back up
       const item = pending.shift();
       if (!item.audio) item.audio = prefetchSpeech(item.text, BR_VOICE[item.who] || "whackgpt");
       primeAudio(); // prime the new front of the buffer
       genPump();    // one consumed - top the buffer back up
-      const holdTimer = setTimeout(brHoldOn, 250); // a slow fetch -> fill with jazz
+      const holdTimer = setTimeout(brHoldOn, 250); // slow fetch -> raise the bed while we wait
       let audio = null;
       try { audio = await item.audio; } catch (e) { audio = null; }
       clearTimeout(holdTimer);
       if (!listening) break;
-      brHoldOff(); // a voice is about to play - cut the jazz instantly
+      brDuck(); // a voice is about to play - duck the bed way down, keep it rolling
       // belt-and-suspenders: nothing else may be sounding when this one starts
       if (curAudio) { try { curAudio.pause(); } catch (e) {} curAudio = null; }
       showBufferedLine(item.who, item.text);
@@ -143,6 +220,7 @@
   }
 
   function toggleListen() {
+    armAutoQuiet();
     listening = !listening;
     const btn = panel && panel.querySelector(".br-listen");
     if (btn) {
@@ -155,6 +233,7 @@
       pending = [];
       genBusy = false;
       revealing = false;
+      brHoldOn(); // start the bed now, inside the tap (autoplay unlock)
       genPump();
       revealLoop();
     } else {
@@ -169,7 +248,7 @@
     revealing = false;
     genBusy = false;
     if (curAudio) { try { curAudio.pause(); } catch (e) {} curAudio = null; }
-    brHoldOff(); // kill the jazz
+    brHoldOff(); // stop the bed
   }
 
   function body() { return panel.querySelector(".br-body"); }
@@ -247,6 +326,13 @@
         '<div class="harriet-body"><div class="harriet-name">' + esc(s.name) + "</div>" +
         '<div class="harriet-text"></div></div>';
       textEl = el.querySelector(".harriet-text");
+      // tap one of their lines to drop your OWN reaction on it
+      const bodyDiv = el.querySelector(".harriet-body");
+      bodyDiv.classList.add("br-reactable");
+      bodyDiv.addEventListener("click", function (ev) {
+        if (ev.target.closest(".msg-reaction") || ev.target.closest(".br-react-picker")) return;
+        openUserReactPicker(bodyDiv);
+      });
     }
     body().appendChild(el);
     body().scrollTop = body().scrollHeight;
@@ -418,7 +504,64 @@
     { e: '👮', v: 'cuffed' }, { e: '🚓', v: 'called the cops on' }, { e: '🧟', v: 'zombied' },
     { e: '🤖', v: 'beeped at' },
   ];
-  var BR_NAMES = { fernando: 'Fernando', jacob: 'Jacob', carol: 'Carol', daddy: 'Daddy' };
+  var BR_NAMES = { fernando: 'Fernando', jacob: 'Jacob', carol: 'Carol', daddy: 'Daddy', you: 'You' };
+
+  // The quick set you get when you tap one of their lines to react. Like is
+  // first (it's the headline), then the rest of the room's usual palette.
+  var BR_USER_REACTS = [
+    { e: '👍', v: 'liked' }, { e: '❤️', v: 'loved' }, { e: '😆', v: 'laughed at' },
+    { e: '😮', v: 'was shook by' }, { e: '😢', v: 'teared up at' }, { e: '😡', v: 'raged at' },
+    { e: '💀', v: 'died at' }, { e: '🍆', v: 'eggplanted' },
+  ];
+  var _brPicker = null, _brPickerClose = null;
+
+  function closeUserReactPicker() {
+    if (_brPicker) { _brPicker.remove(); _brPicker = null; }
+    if (_brPickerClose) { document.removeEventListener('click', _brPickerClose, true); _brPickerClose = null; }
+  }
+
+  // Tap a line -> a little row of emoji. Pick one and it lands as YOUR reaction
+  // ("You liked this"); tap the same one again to take it back.
+  function openUserReactPicker(bodyEl) {
+    if (_brPicker && _brPicker._owner === bodyEl) { closeUserReactPicker(); return; }
+    closeUserReactPicker();
+    const pick = document.createElement('div');
+    pick.className = 'br-react-picker';
+    pick._owner = bodyEl;
+    _brPicker = pick;
+    BR_USER_REACTS.forEach(function (rx) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'br-react-opt';
+      b.textContent = rx.e;
+      b.title = rx.v;
+      b.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        dropUserReaction(bodyEl, rx);
+        closeUserReactPicker();
+      });
+      pick.appendChild(b);
+    });
+    bodyEl.appendChild(pick);
+    // close on the next click anywhere else
+    _brPickerClose = function (ev) {
+      if (!ev.target.closest('.br-react-picker')) closeUserReactPicker();
+    };
+    setTimeout(function () { document.addEventListener('click', _brPickerClose, true); }, 0);
+  }
+
+  // Your reaction is just a break reaction attributed to "you" - with a toggle:
+  // tapping the one you already picked removes it.
+  function dropUserReaction(bodyEl, rx) {
+    const cur = bodyEl.querySelector(':scope > .msg-reaction');
+    if (cur && cur.textContent === rx.e && (cur.title || '').indexOf('You ') === 0) {
+      cur.remove();
+      const who = bodyEl.querySelector(':scope > .br-react-who');
+      if (who) who.remove();
+      return;
+    }
+    dropBreakReaction(bodyEl, 'you', rx);
+  }
 
   function dropBreakReaction(bodyEl, reactor, rx) {
     if (!bodyEl) return;
@@ -486,6 +629,7 @@
 
   async function userSpoke(text) {
     if (!panel) return;
+    armAutoQuiet();
     clearTimeout(rollTimer);
     raceToken++; // silence any in-flight roll
     hideTyping();
@@ -517,11 +661,14 @@
     hint.textContent = "you're leaning in the doorway. they haven't noticed you yet.";
     body().appendChild(hint);
     scheduleRoll(400);
+    armAutoQuiet();
   }
 
   function closeBreakRoom() {
     clearTimeout(rollTimer);
+    clearTimeout(quietTimer);
     raceToken++;
+    closeUserReactPicker();
     stopListening(); // cut the audio + clear the pipeline
     if (panel) { panel.remove(); panel = null; }
     lines = [];

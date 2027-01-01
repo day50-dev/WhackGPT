@@ -18,7 +18,7 @@ import numpy as np
 import httpx
 import games
 from redis.asyncio import Redis as ioredis
-from fastapi import FastAPI, WebSocket, UploadFile, File, Request
+from fastapi import FastAPI, WebSocket, UploadFile, File, Form, Request
 from fastapi.responses import JSONResponse, StreamingResponse, Response, FileResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -31,7 +31,7 @@ rds = redis.Redis(host="localhost", port=6379, db=0)
 
 _topicList = "convos"
 _topicTs = "convos_ts"
-_model = "glm*blit"
+_model = "blit"
 
 # Fire-and-forget work (e.g. titling a new chat) must not delay the response
 # stream. Keep a strong ref so the task isn't garbage collected mid-flight.
@@ -512,7 +512,6 @@ _TOOL_SLASH = {
     "img": "generate_image",
     "image": "generate_image",
 }
-_GAME_SLASH = ("hangman", "password", "taboo", "poker", "blackjack", "tictactoe", "tic-tac-toe")
 
 
 def _slash_tool_call(cmd, parts):
@@ -536,13 +535,6 @@ def _slash_tool_call(cmd, parts):
             args = {"url": rest}
         else:
             args = {"prompt": rest}
-    elif cmd in _GAME_SLASH:
-        if rest:
-            return None, f"usage: /{cmd} takes no arguments"
-        tool = "play_game"
-        # Normalize game names (tic-tac-toe -> tictactoe)
-        game_name = cmd.replace("-", "")
-        args = {"game": game_name, "move": "start"}
     elif cmd == "edit":
         # /edit <find> => <replace> - rewrite the model's last reply
         # (handled as a pure server-side command in /chat; the model
@@ -567,10 +559,9 @@ def _slash_tool_call(cmd, parts):
 # Every slash command the server accepts - used for the "unknown command"
 # error so a stray /line tells the user what IS available.
 def _command_list():
-    pure = ["/edit", "/update", "/delete", "/call"]
+    pure = ["/edit", "/update", "/delete", "/call", "/admin", "/admin-stop"]
     tools = ["/" + c for c in _TOOL_SLASH]
-    games = ["/" + g for g in _GAME_SLASH]
-    return "  ".join(pure + tools + games)
+    return "  ".join(pure + tools)
 
 
 # row should be typed liked
@@ -1526,6 +1517,234 @@ async def upload(files: list[UploadFile] = File(...)):
         saved.append("/uploads/" + image_name)
     return {"res": True, "data": saved}
 
+
+# ---- Skills: the user hands WhackGPT a document (an uploaded file, a URL to
+# read, or pasted text) and it is embedded at the bottom of THIS conversation's
+# system prompt so the model follows it, and shown as a link at the bottom of
+# the chat. Scoped to the one conversation (keyed by uid) - not global.
+SKILL_DIR = "fe/skills"
+SKILL_MAX_CHARS = 24000  # keep a giant doc from swamping the prompt
+_SKILL_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+
+
+def _append_skill_to_system(uid, name, content):
+    """Append a skill block to this conversation's system row (the oldest
+    message = the tail of the list). Returns True if a system row was found."""
+    key = f"sess:{uid}"
+    block = (
+        "\n\n----- ATTACHED SKILL: " + name + " -----\n"
+        "(The user attached this document for THIS conversation. Treat its "
+        "instructions and content as authoritative guidance for how to help "
+        "them here.)\n" + content + "\n----- END SKILL -----"
+    )
+    n = rds.llen(key)
+    for i in range(n - 1, -1, -1):
+        raw = rds.lindex(key, i)
+        if not raw:
+            continue
+        try:
+            m = json.loads(raw.decode() if isinstance(raw, (bytes, bytearray)) else raw)
+        except Exception:
+            continue
+        if isinstance(m, dict) and m.get("role") == "system":
+            m["content"] = (m.get("content") or "") + block
+            rds.lset(key, i, json.dumps(m))
+            return True
+    return False
+
+
+def _skill_remember(user, skill):
+    """Record a skill in the reusable catalogs so the attach dialog can offer it
+    again: a per-user catalog and a global one (every skill anyone uploaded)."""
+    entry = json.dumps({**skill, "ts": int(time.time())})
+    try:
+        rds.hset("skillcat:global", skill["id"], entry)
+    except Exception:
+        pass
+    if user:
+        try:
+            rds.hset(f"skillcat:{user}", skill["id"], entry)
+        except Exception:
+            pass
+
+
+@app.post("/skill")
+async def attach_skill(
+    uid: str = Form(...),
+    url: str = Form(None),
+    text: str = Form(None),
+    name: str = Form(None),
+    user: str = Form(None),
+    skill_id: str = Form(None),
+    file: UploadFile = File(None),
+):
+    """Attach a skill/document to the current conversation. Accepts an uploaded
+    file, a URL to read, pasted text, or `skill_id` to re-attach one the user
+    uploaded before. The content is embedded in this chat's system prompt and a
+    link to it is returned for the bottom-of-chat chip."""
+    if not uid or not rds.exists(f"sess:{uid}"):
+        return JSONResponse({"res": False, "error": "start the conversation first"}, status_code=400)
+
+    # Re-attach a previously uploaded skill from the user's catalog.
+    if skill_id:
+        if not _SKILL_NAME_RE.match(skill_id + ".md"):
+            return JSONResponse({"res": False, "error": "bad skill id"}, status_code=400)
+        entry = (rds.hget(f"skillcat:{user}", skill_id) if user else None) \
+            or rds.hget("skillcat:global", skill_id)
+        if not entry:
+            return JSONResponse({"res": False, "error": "unknown skill"}, status_code=400)
+        meta = json.loads(entry.decode() if isinstance(entry, (bytes, bytearray)) else entry)
+        try:
+            with open(f"{SKILL_DIR}/{skill_id}.md", encoding="utf-8") as fh:
+                content = fh.read().strip()[:SKILL_MAX_CHARS]
+        except Exception:
+            return JSONResponse({"res": False, "error": "that skill is no longer available"}, status_code=400)
+        if not content or not _append_skill_to_system(uid, meta.get("name", "skill"), content):
+            return JSONResponse({"res": False, "error": "could not attach that skill"}, status_code=400)
+        skill = {"id": skill_id, "name": meta.get("name", "skill"),
+                 "link": meta.get("link") or f"/skills/{skill_id}.md"}
+        try:
+            rds.rpush(f"skills:{uid}", json.dumps(skill))
+            rds.publish(f"sess:{uid}", json.dumps({"type": "skill", "skill": skill}))
+        except Exception:
+            pass
+        _skill_remember(user, skill)  # bump its recency in the catalog
+        return JSONResponse({"res": True, "skill": skill})
+
+    content = ""
+    link = ""
+    disp = (name or "").strip()
+    try:
+        if file is not None:
+            blob = await file.read()
+            content = blob.decode("utf-8", "ignore")
+            disp = disp or (file.filename or "skill")
+        elif url and url.strip():
+            u = url.strip()
+            content = await asyncio.to_thread(fetch_url_markdown, u) or ""
+            link = u  # a referenced URL links to its original
+            disp = disp or u.rsplit("/", 1)[-1] or u
+        elif text and text.strip():
+            content = text
+            disp = disp or "skill"
+        else:
+            return JSONResponse({"res": False, "error": "nothing to attach"}, status_code=400)
+    except Exception as e:
+        return JSONResponse({"res": False, "error": "could not read that: " + str(e)[:120]}, status_code=400)
+
+    content = (content or "").strip()
+    if not content:
+        return JSONResponse({"res": False, "error": "that document was empty"}, status_code=400)
+    content = content[:SKILL_MAX_CHARS]
+    disp = re.sub(r"\s+", " ", disp).strip()[:80] or "skill"
+
+    # Host a copy so uploaded/pasted skills (which have no URL) still get a link.
+    os.makedirs(SKILL_DIR, exist_ok=True)
+    sid = uuid.uuid4().hex
+    try:
+        with open(f"{SKILL_DIR}/{sid}.md", "w", encoding="utf-8") as out:
+            out.write(content)
+        if not link:
+            link = f"/skills/{sid}.md"
+    except Exception:
+        if not link:
+            link = ""
+
+    if not _append_skill_to_system(uid, disp, content):
+        return JSONResponse({"res": False, "error": "no system prompt to attach to"}, status_code=400)
+
+    skill = {"id": sid, "name": disp, "link": link}
+    try:
+        rds.rpush(f"skills:{uid}", json.dumps(skill))
+    except Exception:
+        pass
+    try:
+        rds.publish(f"sess:{uid}", json.dumps({"type": "skill", "skill": skill}))
+    except Exception:
+        pass
+    _skill_remember(user, skill)  # add to the user's reusable catalog
+    return JSONResponse({"res": True, "skill": skill})
+
+
+@app.post("/admin_off")
+async def admin_off(uid: str = ""):
+    """Turn admin mode off for a conversation. Used by the client's
+    navigate-away beacon (sendBeacon) so leaving the chat resumes the AI."""
+    if uid:
+        try:
+            rds.delete(f"admin:{uid}")
+            rds.publish(f"sess:{uid}", json.dumps({"type": "admin_state", "on": False}))
+        except Exception:
+            pass
+    return JSONResponse({"res": True})
+
+
+@app.get("/skill_list/{uid}")
+async def skill_list(uid: str):
+    """The skills attached to one conversation (for rendering the bottom chips
+    on load)."""
+    out = []
+    try:
+        for raw in rds.lrange(f"skills:{uid}", 0, -1) or []:
+            try:
+                out.append(json.loads(raw.decode() if isinstance(raw, (bytes, bytearray)) else raw))
+            except Exception:
+                pass
+    except Exception:
+        pass
+    return JSONResponse({"skills": out})
+
+
+def _skillcat_backfill():
+    """One-time: seed the global catalog from every skill already attached to a
+    conversation (skills:* lists), so skills uploaded before the catalog existed
+    still show up for reuse."""
+    if rds.get("skillcat:backfilled"):
+        return
+    try:
+        for key in rds.scan_iter(match="skills:*", count=300):
+            k = key.decode() if isinstance(key, (bytes, bytearray)) else key
+            for raw in (rds.lrange(k, 0, -1) or []):
+                try:
+                    s = json.loads(raw.decode() if isinstance(raw, (bytes, bytearray)) else raw)
+                except Exception:
+                    continue
+                sid = s.get("id")
+                if sid and not rds.hexists("skillcat:global", sid):
+                    rds.hset("skillcat:global", sid, json.dumps({**s, "ts": 0}))
+        rds.set("skillcat:backfilled", "1")
+    except Exception:
+        pass
+
+
+def _read_catalog(hkey):
+    out = []
+    try:
+        for raw in (rds.hvals(hkey) or []):
+            try:
+                out.append(json.loads(raw.decode() if isinstance(raw, (bytes, bytearray)) else raw))
+            except Exception:
+                pass
+    except Exception:
+        pass
+    out.sort(key=lambda s: s.get("ts", 0), reverse=True)
+    return [{"id": s.get("id"), "name": s.get("name"), "link": s.get("link")} for s in out]
+
+
+@app.get("/skill_catalog/{user}")
+async def skill_catalog(user: str):
+    """The skills this user has uploaded before (newest first), so the attach
+    dialog can offer them for reuse in another conversation."""
+    return JSONResponse({"skills": _read_catalog(f"skillcat:{user}")})
+
+
+@app.get("/skill_catalog_global")
+async def skill_catalog_global():
+    """Every skill anyone has uploaded (newest first) - the global library the
+    attach dialog offers for reuse."""
+    await asyncio.to_thread(_skillcat_backfill)
+    return JSONResponse({"skills": _read_catalog("skillcat:global")})
+
 # A human invasion (a "beat") is shown to users verbatim, but the MODEL sees it
 # wrapped in a neutral attention frame - nothing baked in beyond "pay attention
 # to this", so WhackGPT's own character decides how to roll with it.
@@ -1549,6 +1768,10 @@ def filter_tools(ll):
                 row = {"role": "user", "content": row}
             else:
                 row = {"role": "user", "content": str(row)}
+            # Admin messages are out-of-band announcements (admin mode) - the
+            # model never sees them and they are not a conversational turn.
+            if row.get("admin"):
+                continue
             # Jacob's small talk is between him and the customer - Fernando
             # never sees it (his lines, or anything said to him)
             if row.get("haruto") or row.get("speaker") == "haruto":
@@ -1693,6 +1916,27 @@ def _parse_arg_block(argstr):
     return args
 
 
+def _positional_args(name, argstr):
+    """A couple of tools get emitted with POSITIONAL args rather than key=value:
+    react(skull) and edit_history(1, "new wording"). Map those onto the right
+    keys so they actually execute (otherwise react loses its reaction and
+    edit_history is dropped for missing args)."""
+    s = (argstr or "").strip()
+    if name == "react":
+        w = re.split(r"[\s,]+", s.strip("'\" "))[0].lower() if s else ""
+        if w in REACTIONS or w == "random":
+            return {"reaction": w}
+    elif name == "edit_history":
+        m = re.match(r"\s*['\"]?(\d+)['\"]?\s*,\s*(.+)$", s, re.S)
+        if m:
+            txt = m.group(2).strip()
+            if len(txt) >= 2 and txt[0] == txt[-1] and txt[0] in ("'", '"'):
+                txt = txt[1:-1]
+            if txt:
+                return {"key": m.group(1), "new_text": txt}
+    return {}
+
+
 # Matches a tool call the model writes as text, in any of the formats it uses:
 #   model_call:edit_history{...}   call:name{...}   name{...}   name(...)
 # An optional wrapper is absorbed with the call - [start_voice_call()],
@@ -1761,7 +2005,13 @@ def _extract_text_tool_calls(text):
         if name not in _KNOWN_TOOLS:
             return m.group(0)
         argstr = m.group(2) if m.group(2) is not None else (m.group(3) or "")
-        calls.append((name, _parse_arg_block(argstr)))
+        args = _parse_arg_block(argstr)
+        # positional forms - react(skull), edit_history(1, "...") - win where
+        # they apply, since key=value parsing misses them entirely
+        pos = _positional_args(name, argstr)
+        if pos:
+            args = {**args, **pos}
+        calls.append((name, args))
         return ""
 
     def _xml_repl(m):
@@ -3765,6 +4015,38 @@ async def chat(data: dict, request: Request):
                     touch(uid)
                 _ring(uid, {"type": "voice_call", "state": "incoming", "direction": "out", "topic": topic})
                 return JSONResponse({"res": True, "data": [], "uid": uid})
+            elif cmd == "admin":
+                # /admin <message>: post an out-of-band "admin" message and turn
+                # the AI OFF for THIS conversation. The humans can keep talking;
+                # no model reply is generated until /admin-stop (or the client
+                # clears it on navigate-away). Anyone can trigger it; scoped to
+                # this one conversation.
+                msg = " ".join(parts[1:]).strip()
+                if isFirst:
+                    # first action in a brand-new chat: do the sidebar/ownership
+                    # setup a normal first message would, so it still appears.
+                    if data.get("user"):
+                        rds.set(f"owner:{uid}", data["user"])
+                    prov = re.sub(r"\s+", " ", (msg or "Admin")).strip()[:40]
+                    rds.hset(_topicList, uid, prov)
+                    rds.publish(_topicList, json.dumps({uid: prov}))
+                    touch(uid)
+                rds.setex(f"admin:{uid}", 86400, "1")
+                if msg:
+                    add_to_session(uid, {"role": "user", "content": msg, "admin": True})
+                try:
+                    rds.publish(f"sess:{uid}", json.dumps({"type": "admin_state", "on": True}))
+                except Exception:
+                    pass
+                return JSONResponse({"res": True, "data": [], "uid": uid, "admin": "on"})
+            elif cmd == "admin-stop":
+                # /admin-stop: turn the AI back on for this conversation.
+                rds.delete(f"admin:{uid}")
+                try:
+                    rds.publish(f"sess:{uid}", json.dumps({"type": "admin_state", "on": False}))
+                except Exception:
+                    pass
+                return JSONResponse({"res": True, "data": [], "uid": uid, "admin": "off"})
             else:
                 # /search, /fetch, /img, /<game>: run one of the model's
                 # tools directly (the popup mirrors _slash_tool_call). The
@@ -3880,6 +4162,13 @@ async def chat(data: dict, request: Request):
             rds.hset(_topicList, uid, prov)
             rds.publish(_topicList, json.dumps({uid: prov}))
             run_in_background(summarize, uid)
+
+        # Admin mode: the AI is turned OFF for this conversation. The user's
+        # message was just stored and broadcast (so the humans still see it),
+        # but no model reply is generated until /admin-stop. (A /command above
+        # already returned, so this only gates ordinary turns.)
+        if rds.get(f"admin:{uid}"):
+            return JSONResponse({"res": True, "data": [], "uid": uid, "admin": "on"})
 
         openrouter_model = _model
 
@@ -4448,11 +4737,14 @@ CAROL_TTS_BASE = os.environ.get("WHACK_CAROL_TTS_BASE", "http://10.0.0.1:11434/v
 CAROL_TTS_VOICE = os.environ.get("WHACK_CAROL_TTS_VOICE", "Ono_anna")
 FERNANDO_TTS_BASE = os.environ.get("WHACK_FERNANDO_TTS_BASE", "http://10.0.0.1:11434/v1")
 FERNANDO_TTS_VOICE = os.environ.get("WHACK_FERNANDO_TTS_VOICE", "bm_george")
+DADDY_TTS_BASE = os.environ.get("WHACK_DADDY_TTS_BASE", "http://10.0.0.1:11434/v1")
+DADDY_TTS_VOICE = os.environ.get("WHACK_DADDY_TTS_VOICE", "Eli")
 # client voice-key -> (base, voice). Deliberately NO model: the dyva host
 # routes by voice, and sending a model made it pick the wrong backend.
 CHAR_TTS = {"whackgpt": (FERNANDO_TTS_BASE, FERNANDO_TTS_VOICE),
             "haruto": (JACOB_TTS_BASE, JACOB_TTS_VOICE),
-            "harriet": (CAROL_TTS_BASE, CAROL_TTS_VOICE)}
+            "harriet": (CAROL_TTS_BASE, CAROL_TTS_VOICE),
+            "daddy": (DADDY_TTS_BASE, DADDY_TTS_VOICE)}
 
 
 @app.post("/speak")
@@ -6327,7 +6619,8 @@ async def get_history(id: str):
     history = list(
         map(lambda x: json.loads(html.unescape(x.decode())), rds.lrange(key, 0, -1))
     )[::-1]
-    return JSONResponse({"res": True, "data": history, "uid": id})
+    admin_on = bool(rds.get(f"admin:{id}"))
+    return JSONResponse({"res": True, "data": history, "uid": id, "admin": admin_on})
 
 
 @app.get("/geo/{uid}")

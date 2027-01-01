@@ -2942,3 +2942,246 @@ textarea {
   background-color: #f59e0b;
   color: #1a1206;
 }
+
+/* ---- Skills: attach a doc to the current conversation ---- */
+/* The attach dialog reuses .store-lb / .store-lb-card. */
+.skill-input,
+.skill-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  background: var(--input-bg);
+  border: 1px solid var(--border-color);
+  border-radius: 0.55rem;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 0.88rem;
+  padding: 0.55rem 0.65rem;
+  margin-top: 0.5rem;
+  resize: vertical;
+}
+.skill-textarea { min-height: 5.5rem; line-height: 1.4; }
+.skill-input:focus,
+.skill-textarea:focus { outline: none; border-color: var(--primary); }
+.skill-lb-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin-top: 0.8rem;
+}
+.skill-upload {
+  background: var(--input-bg);
+  border: 1px solid var(--border-color);
+  color: var(--text-primary);
+  border-radius: 0.55rem;
+  padding: 0.5rem 0.7rem;
+  font-size: 0.82rem;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+.skill-upload:hover { border-color: var(--primary); }
+.skill-file-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.skill-attach {
+  background: var(--primary);
+  border: none;
+  color: #fff;
+  border-radius: 0.55rem;
+  padding: 0.5rem 1rem;
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.skill-attach:hover { background: var(--primary-dark); }
+.skill-attach:disabled { opacity: 0.6; cursor: default; }
+
+/* The bottom-of-chat link chips for attached skills. */
+.skill-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.35rem 0.75rem 0;
+}
+.skill-bar[hidden] { display: none; }
+.skill-bar-lead {
+  font-size: 0.72rem;
+  color: var(--text-secondary);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+.skill-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  max-width: 14rem;
+  background: var(--input-bg);
+  border: 1px solid var(--border-color);
+  border-radius: 999px;
+  padding: 0.2rem 0.6rem;
+  font-size: 0.78rem;
+  color: var(--text-primary);
+  text-decoration: none;
+}
+.skill-chip:hover { border-color: var(--primary); color: var(--primary); }
+.skill-chip-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---- Admin mode ---- */
+/* The admin message looks like one of the characters (avatar + name + bubble),
+   but in greys / silver only - no color. */
+.message-admin {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  max-width: 800px; /* match the character bubble column width */
+  margin: 8px 0;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(170, 175, 185, 0.10);
+  border-left: 3px solid #9ea3ad;
+}
+.admin-avatar {
+  width: 72px;  /* bigger than a normal character avatar - you need to see the
+                   outfit for the progressively-dressed gag to land */
+  height: 72px;
+  border-radius: 50%;
+  flex: none;
+  object-fit: cover;
+  filter: grayscale(1); /* stay silver/no-color even if the source has tint */
+}
+.admin-name {
+  font-size: 12px;
+  color: #b9bec8;
+  margin-bottom: 2px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.admin-text { white-space: pre-wrap; word-break: break-word; color: var(--text-primary); }
+
+/* The AI-off banner above the input - also greyscale. */
+.admin-banner {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0 0.5rem 0.5rem;
+  padding: 0.5rem 0.75rem;
+  background: rgba(170, 175, 185, 0.12);
+  border: 1px solid #70757f;
+  border-radius: 0.6rem;
+  color: var(--text-primary);
+  font-size: 0.82rem;
+}
+.admin-banner[hidden] { display: none; }
+.admin-banner i { color: #b9bec8; }
+.admin-banner b { font-weight: 700; }
+
+/* Previously uploaded skills to reuse (in the attach dialog). */
+.skill-active { margin-bottom: 0.9rem; }
+.skill-active[hidden] { display: none; }
+.skill-active-head {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--primary);
+  margin-bottom: 0.45rem;
+}
+.skill-active-head i { margin-right: 0.25rem; }
+.skill-active-list { display: flex; flex-direction: column; gap: 0.35rem; max-height: 10rem; overflow-y: auto; }
+.skill-active-item {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.4rem 0.55rem;
+  background: color-mix(in srgb, var(--primary) 12%, var(--input-bg));
+  border: 1px solid color-mix(in srgb, var(--primary) 45%, var(--border-color));
+  border-radius: 0.5rem;
+  font-size: 0.83rem;
+  color: var(--text-primary);
+  text-decoration: none;
+}
+a.skill-active-item:hover { border-color: var(--primary); color: var(--primary); }
+.skill-active-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.skill-catalog { margin-top: 1rem; border-top: 1px solid var(--border-color); padding-top: 0.7rem; }
+.skill-catalog[hidden] { display: none; }
+.skill-catalog-head {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-secondary);
+  margin-bottom: 0.45rem;
+}
+.skill-catalog-list { display: flex; flex-direction: column; gap: 0.35rem; max-height: 10rem; overflow-y: auto; }
+.skill-cat-item {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.4rem 0.55rem;
+  background: var(--input-bg);
+  border: 1px solid var(--border-color);
+  border-radius: 0.5rem;
+  font-size: 0.83rem;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+.skill-cat-item:hover { border-color: var(--primary); color: var(--primary); }
+.skill-cat-item.busy { opacity: 0.5; pointer-events: none; }
+.skill-cat-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Admin avatar is tappable -> full-res portrait lightbox */
+.admin-avatar { cursor: pointer; }
+.admin-lb {
+  position: fixed;
+  inset: 0;
+  z-index: 3300;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.5rem;
+}
+.admin-lb[hidden] { display: none; }
+.admin-lb-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.82);
+  backdrop-filter: blur(4px);
+}
+.admin-lb-fig {
+  position: relative;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.6rem;
+  max-width: 92vw;
+  max-height: 88vh;
+}
+.admin-lb-fig img {
+  max-width: 92vw;
+  max-height: 80vh;
+  border-radius: 0.5rem;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.6);
+  filter: grayscale(1);
+  cursor: zoom-out;
+}
+.admin-lb-cap {
+  text-transform: uppercase;
+  letter-spacing: 0.22em;
+  font-size: 0.8rem;
+  color: #d6d9df;
+}

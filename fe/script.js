@@ -132,15 +132,12 @@ const COMMANDS = [
   { cmd: "/search", desc: "web search — then type a query" },
   { cmd: "/fetch", desc: "read a page — then paste a URL" },
   { cmd: "/img", desc: "make an image — then describe it" },
-  { cmd: "/hangman", desc: "play hangman" },
-  { cmd: "/password", desc: "play password" },
-  { cmd: "/taboo", desc: "play taboo" },
-  { cmd: "/poker", desc: "poker against the AI" },
-  { cmd: "/blackjack", desc: "blackjack against the AI" },
   { cmd: "/edit", desc: "edit the last reply — <find> => <replace>" },
   { cmd: "/call", desc: "call WhackGPT — optionally say what about" },
   { cmd: "/update", desc: "Rename this chat" },
   { cmd: "/delete", desc: "Delete this chat" },
+  { cmd: "/admin", desc: "post an admin message — turns the AI off for this chat" },
+  { cmd: "/admin-stop", desc: "turn the AI back on" },
 ];
 
 let pendingAttachments = [];
@@ -635,6 +632,28 @@ async function init() {
   if (storeClose) storeClose.addEventListener("click", () => store.close());
   const storeBackdrop = document.getElementById("storeBackdrop");
   if (storeBackdrop) storeBackdrop.addEventListener("click", () => store.close());
+  // Skills: attach a doc/skill to this conversation
+  const skillBtn = document.getElementById("skillBtn");
+  if (skillBtn) skillBtn.addEventListener("click", () => skill.open());
+  const skillClose = document.getElementById("skillClose");
+  if (skillClose) skillClose.addEventListener("click", () => skill.close());
+  const skillBackdrop = document.getElementById("skillBackdrop");
+  if (skillBackdrop) skillBackdrop.addEventListener("click", () => skill.close());
+  const skillAttach = document.getElementById("skillAttach");
+  if (skillAttach) skillAttach.addEventListener("click", () => skill.attach());
+  // Admin portrait lightbox
+  const adminLbBd = document.getElementById("adminLbBackdrop");
+  if (adminLbBd) adminLbBd.addEventListener("click", closeAdminLightbox);
+  const adminLbImg = document.getElementById("adminLbImg");
+  if (adminLbImg) adminLbImg.addEventListener("click", closeAdminLightbox);
+  const skillUpload = document.getElementById("skillUpload");
+  const skillFile = document.getElementById("skillFile");
+  if (skillUpload && skillFile) skillUpload.addEventListener("click", () => skillFile.click());
+  if (skillFile) skillFile.addEventListener("change", () => {
+    const fn = document.getElementById("skillFileName");
+    const f = skillFile.files && skillFile.files[0];
+    if (fn) fn.textContent = f ? f.name : '';
+  });
   // The Wall
   const wallBtn = document.getElementById("wallBtn");
   if (wallBtn) wallBtn.addEventListener("click", () => wall.open());
@@ -650,6 +669,10 @@ async function init() {
     if (e.key === "Escape") {
       const sl = store.lb();
       if (sl && !sl.hasAttribute("hidden")) store.close();
+      const kl = skill.lb();
+      if (kl && !kl.hasAttribute("hidden")) skill.close();
+      const al = document.getElementById("adminLightbox");
+      if (al && !al.hasAttribute("hidden")) closeAdminLightbox();
       if (wallOpen) wall.close();
       return;
     }
@@ -720,6 +743,9 @@ async function init() {
     }
   });
 
+  // Navigate away (tab close / background): resume the AI for an admin chat.
+  window.addEventListener("pagehide", () => { if (_adminActive && _uid) adminOff(_uid); });
+
   // if we have a uid established, we use it to get the chat history
   if (_uid) {
     set_context(_uid);
@@ -728,6 +754,7 @@ async function init() {
     "keyup",
     function (e) {
       if (e.code == "Enter" && !e.shiftKey) {
+        hideCommandPopup(); // Enter-to-send must also dismiss the slash popup
         sendMessage();
       }
     },
@@ -750,6 +777,8 @@ function refreshTopics() {
 }
 
 function createNewChat() {
+  if (_adminActive && _uid) adminOff(_uid); // navigating away resumes the AI
+  setAdminMode(false);
   _uid = "";
   window.location.hash = "";
   _setCookieUid(""); // drop the stale uid cookie
@@ -765,12 +794,16 @@ function createNewChat() {
   activeGame = null;
   clearLiveThinking(); // drop any barge banner/indicator from the chat we left
   clearMessages();
+  skill.load("");      // new chat has no skills yet - clear the bottom chips
   updateGamePlaceholder();
 }
 
 function loadChat(chatId) {
+  if (_adminActive && _uid && _uid !== chatId) adminOff(_uid); // leaving an admin chat resumes it
+  setAdminMode(false);
   _uid = chatId;
   set_context(_uid); // Update the context with the chat ID
+  skill.load(chatId);  // pull this conversation's attached skills -> bottom chips
   clearLiveThinking(); // drop any stale indicator from the chat we're leaving
   clearTimeout(_bargeTimers[chatId]);
   _bargeLive.delete(chatId); // you're here now - stop nudging this row
@@ -783,6 +816,7 @@ function loadChat(chatId) {
       _liveReady = false; // these rows are history - no autoplay
       if (data.res) {
         renderMessages(data.data);
+        if (_uid === chatId) setAdminMode(!!data.admin); // AI-off state for this chat
       } else {
         console.error("Failed to load chat history:", data.error);
       }
@@ -888,6 +922,27 @@ function renderMessages(messages, doClear) {
 
   messages.forEach((msg) => {
     if (msg.role == "system") {
+      return;
+    }
+    if (msg.admin) {
+      // An out-of-band "admin" message (admin mode): rendered like one of the
+      // characters (avatar + name + bubble) but in greys/silver, no color. The
+      // AI does not respond while admin mode is on.
+      const a = document.createElement("div");
+      a.className = "message message-admin";
+      // The running joke: with each admin message the admin gets progressively
+      // more dressed. Step through the faces (bare -> accessorised -> fur coat)
+      // by how many admin messages are already on screen, capping at the last.
+      const step = Math.min(messagesContainer.querySelectorAll('.message-admin').length, ADMIN_AVATARS.length - 1);
+      const av = ADMIN_AVATARS[step];
+      a.innerHTML =
+        '<img class="admin-avatar" src="' + av + '" alt="" ' +
+        "onerror=\"this.onerror=null;this.src='admin.jpg?4'\">" +
+        '<div class="admin-body"><div class="admin-name">Admin</div><div class="admin-text"></div></div>';
+      a.querySelector(".admin-text").textContent = typeof msg.content === "string" ? msg.content : "";
+      const av0 = a.querySelector(".admin-avatar");
+      av0.addEventListener("click", () => openAdminLightbox(ADMIN_FULL[step] || 'admin-full.jpg?4'));
+      messagesContainer.appendChild(a);
       return;
     }
     if (msg.role === "user" && isCallEvent(msg.content)) {
@@ -2952,6 +3007,208 @@ var store = {
   },
 };
 
+// ---- Skills ----
+// The user hands WhackGPT a document (upload a file, paste a URL, or paste the
+// text) and it is embedded at the bottom of THIS conversation's system prompt
+// so the model follows it. Each attached skill shows as a link chip at the
+// bottom of the chat. Scoped to the current conversation only.
+var skill = {
+  items: [],
+  lb() { return document.getElementById('skillOverlay'); },
+  open() {
+    if (!_uid) { snackbar('Start the conversation first, then add a skill.'); return; }
+    const lb = skill.lb();
+    if (!lb) return;
+    lb.removeAttribute('hidden');
+    const t = document.getElementById('skillText');
+    if (t) { t.value = ''; t.focus(); }
+    const n = document.getElementById('skillName'); if (n) n.value = '';
+    const fn = document.getElementById('skillFileName'); if (fn) fn.textContent = '';
+    const fi = document.getElementById('skillFile'); if (fi) fi.value = '';
+    skill.renderActive();
+    skill.loadCatalog();
+  },
+  // Show what's already steering THIS conversation, at the top of the window.
+  renderActive() {
+    const wrap = document.getElementById('skillActive');
+    const list = document.getElementById('skillActiveList');
+    if (!wrap || !list) return;
+    list.innerHTML = '';
+    if (!skill.items.length) { wrap.setAttribute('hidden', ''); return; }
+    skill.items.forEach((s) => {
+      const row = document.createElement(s.link ? 'a' : 'div');
+      row.className = 'skill-active-item';
+      if (s.link) { row.href = s.link; row.target = '_blank'; row.rel = 'noopener'; row.title = 'Open ' + s.name; }
+      row.innerHTML = '<i class="fas fa-file-lines"></i> <span class="skill-active-name"></span>';
+      row.querySelector('.skill-active-name').textContent = s.name;
+      list.appendChild(row);
+    });
+    wrap.removeAttribute('hidden');
+  },
+  // Every skill anyone has uploaded, to pick from and reuse here.
+  loadCatalog() {
+    const wrap = document.getElementById('skillCatalog');
+    const list = document.getElementById('skillCatalogList');
+    if (!wrap || !list) return;
+    list.innerHTML = '';
+    wrap.setAttribute('hidden', '');
+    fetch('/skill_catalog_global')
+      .then((r) => r.json())
+      .then((d) => {
+        const items = (d && d.skills) || [];
+        // don't offer ones already attached to this conversation
+        const here = new Set(skill.items.map((s) => s.id));
+        const avail = items.filter((s) => s && s.id && !here.has(s.id));
+        if (!avail.length) return;
+        avail.forEach((s) => {
+          const row = document.createElement('div');
+          row.className = 'skill-cat-item';
+          row.title = 'Attach "' + s.name + '" to this conversation';
+          row.innerHTML = '<i class="fas fa-file-lines"></i> <span class="skill-cat-name"></span>';
+          row.querySelector('.skill-cat-name').textContent = s.name;
+          row.addEventListener('click', () => skill.attachExisting(s.id, row));
+          list.appendChild(row);
+        });
+        wrap.removeAttribute('hidden');
+      })
+      .catch(() => {});
+  },
+  close() {
+    const lb = skill.lb();
+    if (lb) lb.setAttribute('hidden', '');
+  },
+  // called on chat load: fetch + render the chips for this conversation
+  load(uid) {
+    skill.items = [];
+    skill.renderBar();
+    if (!uid) return;
+    fetch('/skill_list/' + encodeURIComponent(uid))
+      .then((r) => r.json())
+      .then((d) => { if (_uid === uid) { skill.items = (d && d.skills) || []; skill.renderBar(); } })
+      .catch(() => {});
+  },
+  add(s) { // a skill arrived over the channel (or we just attached one)
+    if (!s || !s.id) return;
+    if (skill.items.some((x) => x.id === s.id)) return;
+    skill.items.push(s);
+    skill.renderBar();
+    skill.renderActive(); // keep the "active in this conversation" list current
+  },
+  renderBar() {
+    const bar = document.getElementById('skillBar');
+    if (!bar) return;
+    bar.innerHTML = '';
+    if (!skill.items.length) { bar.setAttribute('hidden', ''); return; }
+    bar.removeAttribute('hidden');
+    const lead = document.createElement('span');
+    lead.className = 'skill-bar-lead';
+    lead.innerHTML = '<i class="fas fa-book"></i> skills:';
+    bar.appendChild(lead);
+    skill.items.forEach((s) => {
+      const chip = document.createElement('a');
+      chip.className = 'skill-chip';
+      chip.href = s.link || '#';
+      if (s.link) { chip.target = '_blank'; chip.rel = 'noopener'; }
+      chip.title = s.name;
+      chip.innerHTML = '<i class="fas fa-file-lines"></i> <span class="skill-chip-name"></span>';
+      chip.querySelector('.skill-chip-name').textContent = s.name;
+      bar.appendChild(chip);
+    });
+  },
+  attach() {
+    if (!_uid) { snackbar('Start the conversation first, then add a skill.'); return; }
+    const btn = document.getElementById('skillAttach');
+    const fi = document.getElementById('skillFile');
+    const txt = (document.getElementById('skillText').value || '').trim();
+    const name = (document.getElementById('skillName').value || '').trim();
+    const file = fi && fi.files && fi.files[0];
+    if (!file && !txt) { snackbar('Paste a link or text, or choose a file.'); return; }
+    const fd = new FormData();
+    fd.append('uid', _uid);
+    if (_user) fd.append('user', _user);
+    if (name) fd.append('name', name);
+    if (file) {
+      fd.append('file', file);
+    } else if (/^https?:\/\/\S+$/i.test(txt)) {
+      fd.append('url', txt); // a bare URL -> fetch and read it
+    } else {
+      fd.append('text', txt); // pasted skill text
+    }
+    if (btn) { btn.disabled = true; btn.textContent = 'Attaching...'; }
+    fetch('/skill', { method: 'POST', body: fd })
+      .then((r) => r.json())
+      .then((d) => {
+        if (d && d.res && d.skill) {
+          skill.add(d.skill);
+          skill.close();
+          snackbar('Skill attached to this conversation.');
+        } else {
+          snackbar((d && d.error) || 'Could not attach that.');
+        }
+      })
+      .catch(() => snackbar('Could not attach that.'))
+      .finally(() => { if (btn) { btn.disabled = false; btn.textContent = 'Attach'; } });
+  },
+  // Re-attach a previously uploaded skill (from the catalog) to this chat.
+  attachExisting(id, row) {
+    if (!_uid || !id) return;
+    if (row) { row.classList.add('busy'); }
+    const fd = new FormData();
+    fd.append('uid', _uid);
+    fd.append('skill_id', id);
+    if (_user) fd.append('user', _user);
+    fetch('/skill', { method: 'POST', body: fd })
+      .then((r) => r.json())
+      .then((d) => {
+        if (d && d.res && d.skill) {
+          skill.add(d.skill);
+          skill.close();
+          snackbar('Skill attached to this conversation.');
+        } else {
+          snackbar((d && d.error) || 'Could not attach that.');
+          if (row) row.classList.remove('busy');
+        }
+      })
+      .catch(() => { snackbar('Could not attach that.'); if (row) row.classList.remove('busy'); });
+  },
+};
+
+// ---- Admin mode ----
+// /admin <message> posts an out-of-band admin message and turns the AI OFF for
+// THIS conversation (humans can keep talking, the model stays quiet) until
+// /admin-stop or the person navigates away. Documented; anyone can trigger it.
+// Admin faces, ordered least -> most dressed. Each successive admin message
+// steps one further (and holds on the last). Add more stages to extend the gag.
+// The whole arc, least -> most dressed: base, + sunglasses, + sun hat,
+// + fedora/boa/martini, + fur coat, + more fur, final form (visor, napping).
+var ADMIN_AVATARS = ['admin.jpg?4', 'admin2.jpg?4', 'admin3.jpg?4', 'admin4.jpg?4', 'admin5.jpg?4', 'admin6.jpg?4', 'admin7.jpg?4'];
+// Full-resolution counterparts, shown in the lightbox when the avatar is tapped.
+var ADMIN_FULL = ['admin-full.jpg?4', 'admin2-full.jpg?4', 'admin3-full.jpg?4', 'admin4-full.jpg?4', 'admin5-full.jpg?4', 'admin6-full.jpg?4', 'admin7-full.jpg?4'];
+function openAdminLightbox(fullSrc) {
+  const lb = document.getElementById('adminLightbox');
+  const img = document.getElementById('adminLbImg');
+  if (!lb || !img) return;
+  img.src = fullSrc;
+  lb.removeAttribute('hidden');
+}
+function closeAdminLightbox() {
+  const lb = document.getElementById('adminLightbox');
+  if (lb) lb.setAttribute('hidden', '');
+}
+var _adminActive = false;
+function setAdminMode(on) {
+  _adminActive = !!on;
+  const b = document.getElementById('adminBanner');
+  if (b) { if (on) b.removeAttribute('hidden'); else b.setAttribute('hidden', ''); }
+}
+// Navigate-away: resume the AI for a conversation we're leaving. Best-effort
+// (a beacon survives the page going away); also updates this tab immediately.
+function adminOff(uid) {
+  if (!uid) return;
+  try { navigator.sendBeacon('/admin_off?uid=' + encodeURIComponent(uid)); }
+  catch (e) { fetch('/admin_off?uid=' + encodeURIComponent(uid), { method: 'POST', keepalive: true }).catch(() => {}); }
+}
+
 // ---- The Wall ----
 // A full-screen collage of every image the site has ever generated (inspired by
 // jwz's web collage). Thumbnails are lazy webp (/thumbnail/<id>, cached server
@@ -3209,6 +3466,16 @@ function set_context(what) {
       // Human v. AI: a point was awarded (beat the model, or the mark stayed
       // fooled). Bump the money counter if it was ours.
       onScoreWin(message);
+      return;
+    }
+    if (message.type === 'skill') {
+      // A skill/document was attached to this conversation - add its chip.
+      skill.add(message.skill);
+      return;
+    }
+    if (message.type === 'admin_state') {
+      // Admin mode toggled for this conversation (AI off / on).
+      setAdminMode(message.on);
       return;
     }
     if (message.type === 'thinking') {
