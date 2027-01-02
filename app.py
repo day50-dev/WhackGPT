@@ -4739,13 +4739,16 @@ CAROL_TTS_VOICE = os.environ.get("WHACK_CAROL_TTS_VOICE", "Ono_anna")
 FERNANDO_TTS_BASE = os.environ.get("WHACK_FERNANDO_TTS_BASE", "http://10.0.0.1:11434/v1")
 FERNANDO_TTS_VOICE = os.environ.get("WHACK_FERNANDO_TTS_VOICE", "bm_george")
 DADDY_TTS_BASE = os.environ.get("WHACK_DADDY_TTS_BASE", "http://10.0.0.1:11434/v1")
-DADDY_TTS_VOICE = os.environ.get("WHACK_DADDY_TTS_VOICE", "Eli")
+DADDY_TTS_VOICE = os.environ.get("WHACK_DADDY_TTS_VOICE", "Daddy")
+MARVIN_TTS_BASE = os.environ.get("WHACK_MARVIN_TTS_BASE", "http://10.0.0.1:11434/v1")
+MARVIN_TTS_VOICE = os.environ.get("WHACK_MARVIN_TTS_VOICE", "Alexander")
 # client voice-key -> (base, voice). Deliberately NO model: the dyva host
 # routes by voice, and sending a model made it pick the wrong backend.
 CHAR_TTS = {"whackgpt": (FERNANDO_TTS_BASE, FERNANDO_TTS_VOICE),
             "haruto": (JACOB_TTS_BASE, JACOB_TTS_VOICE),
             "harriet": (CAROL_TTS_BASE, CAROL_TTS_VOICE),
-            "daddy": (DADDY_TTS_BASE, DADDY_TTS_VOICE)}
+            "daddy": (DADDY_TTS_BASE, DADDY_TTS_VOICE),
+            "marvin": (MARVIN_TTS_BASE, MARVIN_TTS_VOICE)}
 
 
 @app.post("/speak")
