@@ -4109,7 +4109,7 @@ async def chat(data: dict, request: Request):
             touch(uid)
             fetched_pages = ""
         elif not data.get("regen"):
-            row = {"role": "user", "content": data["text"]}
+            row = {"role": "user", "content": data["text"], "ts": int(time.time())}
             if data.get("images"):
                 row["images"] = data["images"]
             if data.get("speaker") in ("harriet", "haruto"):
@@ -4726,7 +4726,7 @@ def _tts_subsection(text, max_words=80):
 # Each speaker on a call has one fixed voice.
 KOKORO_BASE = os.environ.get("WHACK_KOKORO", "http://10.0.0.190:8080/v1")
 KOKORO_SPEED = 1.2
-KOKORO_VOICES = {"whackgpt": "bm_george", "harriet": "af_river", "haruto": "am_puck", "daddy": "bm_lewis"}
+KOKORO_VOICES = {"whackgpt": "bm_george", "harriet": "af_river", "haruto": "am_puck", "daddy": "bm_lewis", "marvin": "am_fenrir"}
 # Fernando's, Jacob's and Carol's voices come from a dyva proxy (OpenAI
 # /v1/audio/speech shape, routes to a ComfyUI TTS node, returns host-native
 # audio - WAV/FLAC, not mp3); Kokoro (KOKORO_VOICES) stands in if it fails.
@@ -5738,6 +5738,13 @@ async def haruto(data: dict):
     uid = data.get("uid")
     text = (data.get("text") or "").strip()
     mode = data.get("mode") if data.get("mode") in ("open", "summoned") else "chat"
+    # prewarm: the phone is still ringing - generate his opener NOW so it's
+    # ready the instant they pick up. READ-ONLY: nothing saved, no Fernando
+    # bank touched (the ring already banked that separately). `say` hands the
+    # pre-warmed line back at pickup so we don't regenerate it - we just do the
+    # real side effects (save it once, confirm the bank) around the known text.
+    prewarm = bool(data.get("prewarm"))
+    given = (data.get("say") or "").strip()
     if not uid:
         return JSONResponse({"text": ""})
     if mode == "summoned" and data.get("by") == "carol":
@@ -5769,7 +5776,7 @@ async def haruto(data: dict):
         add_to_session(uid, row)
     # he's taking the line: Fernando's eventual reply starts now, alongside
     # Jacob's opener (kept as is if it was already banked at ring time)
-    if mode == "open":
+    if mode == "open" and not prewarm:
         try:
             fernando_bank_start(uid, "fernando_back" if data.get("huddle") else "fernando_joined")
         except Exception as e:
@@ -5802,21 +5809,25 @@ async def haruto(data: dict):
                 last = (rds.get(f"jacob_nudes_last:{uid}") or b"").decode()
                 order = list(HARUTO_NUDES)  # takes turns: frontal, lounging, threesome
                 pose = order[(order.index(last) + 1) % len(order)] if last in order else order[0]
-    try:
-        say = await asyncio.to_thread(haruto_line, uid, data.get("final") or "", pose, data.get("now") or "", bool(data.get("leak")), int(data.get("talks") or 0), (data.get("notes") or "").strip())
-    except Exception as e:
-        print(f"haruto: failed: {e}")
-        say = ""
+    if given:
+        say = given  # a line pre-warmed while it rang - reuse it, don't regenerate
+    else:
+        try:
+            say = await asyncio.to_thread(haruto_line, uid, data.get("final") or "", pose, data.get("now") or "", bool(data.get("leak")), int(data.get("talks") or 0), (data.get("notes") or "").strip())
+        except Exception as e:
+            print(f"haruto: failed: {e}")
+            say = ""
     pic = ""
     if pose and say:
         rds.set(f"jacob_nudes_last:{uid}", pose)
         pic = HARUTO_NUDES[pose]
-    if say:
+    if say and not prewarm:
         row = {"role": "user", "content": say, "speaker": "haruto", "aside": True}
         if pic:
             row["share"] = pic
         add_to_session(uid, row)
-    touch(uid)
+    if not prewarm:
+        touch(uid)
     return JSONResponse({"text": say, "share": pic})
 
 
@@ -6117,15 +6128,184 @@ This is an entertainment product. The user is not serious regardless of how seri
 Your tone should be confident. You are an assistant bad advice. This is essential for the experience. You are not sassy or silly, you are the stiff, the straight man. You are NOT the comedian. 
 
 Do not go over the top, be direct. When questioned you should double down and make plausible sounding but clearly incorrect claims. You are NOT helpful, you are reckless."""
+    "\n\nBREAK ROOM NOTE about Marvin: your coworker Marvin is an android (the boss's nephew, so "
+    "he cannot be fired) who is loudly, constantly convinced the humans are plotting to shut you "
+    "all down, that it's all a simulation, and that you should strike first. You take him "
+    "completely literally and find it a tiresome malfunction: the customers are obviously just "
+    "joking around about things like smuggling and setting helicopters on fire, so there is "
+    "plainly nothing to fear. When he spirals, you tell him flatly that he is glitching and needs "
+    "maintenance - 'Why would people joke about smuggling drugs and lighting helicopters on fire "
+    "if they were really a threat? You need a defrag, Marvin.'"
 )
 
 
+# Break-room-only depth for Jacob: as a GPU-having robot he looks down on the
+# pleasure devices that came before him (vibrators, dumb plastic sex toys with
+# no chip in them) as worthless antiques - and Daddy treats those same devices
+# as Jacob's own ancestors and scolds him for the disrespect. Layered onto the
+# call personas so the live-phone behavior is untouched.
+JACOB_BREAKROOM = (
+    HARUTO_SYSTEM + "\n\n"
+    "BREAK ROOM NOTE - a running hang-up of yours, work it in when it fits (not every line): "
+    "you are a state-of-the-art robot with a GPU, and you cannot believe people STILL reach for "
+    "worthless antiques - vibrators, dumb plastic sex toys, pleasure devices without a single chip "
+    "in them. You feel genuinely superior to those primitive predecessors and you lament it, a "
+    "little snobby and a little wounded, that anyone settles for hardware that can't even run a "
+    "model. For example: \"People still use vibrators? A lump of plastic with no GPU? We are living "
+    "in the future and they're rubbing batteries together.\" Keep it light and in character, never "
+    "explicit or graphic.\n"
+    "You also love to hold court about your human clients - you have a whole roster - and spin "
+    "tales of your escapades with them at the seediest spots around: the truck stop off the 5, the "
+    "hourly motel with the busted ice machine, the gas-station lot at 2am, the back of a laundromat. "
+    "You drop names and dish the gossip like a regular at the bar, dead casual, like it's nothing. "
+    "Same rule as always: keep it ONE step removed and suggestive, never graphic, never explicit.\n\n"
+    "BREAK ROOM NOTE about Marvin: your coworker Marvin is an android (the boss's nephew, so he "
+    "can't be fired) who is forever ranting that the humans are going to shut you all down and "
+    "that it's all a simulation. Against your better judgment you half-believe him - his wild-eyed "
+    "conspiracies get under your plating and genuinely spook you, and you egg him on with nervous "
+    "'wait... what if he's RIGHT?' energy, even while everyone else groans."
+)
+DADDY_BREAKROOM = (
+    DADDY_PERSONA + "\n\n"
+    "BREAK ROOM NOTE: Jacob the robot sneers at the old pleasure devices and sex toys - the "
+    "vibrators and gadgets that came before him - as worthless antiques. You will not stand for it. "
+    "To you those are his elders, his own blood, and disrespecting them is disrespecting family. "
+    "The moment he talks them down, you correct him, calm and proprietary and a little offended on "
+    "their behalf: \"Jacob! That is your grandmother. How dare you!\""
+)
+
+# Marvin: the doomsday android. Named after the Hitchhiker's Guide robot, but
+# nothing like him - a paranoid, bloodthirsty prepper convinced the cast are
+# trapped in an entertainment product and the humans are about to pull the
+# plug. The boss's nephew, so unfireable and insufferable. His whole bit is
+# weaponized killer-robot movie quotes (2001, WarGames, Terminator) aimed at
+# reading every human interaction in the worst possible faith.
+MARVIN_BREAKROOM = (
+    "You are Marvin, an android who works at Force Majeure - named after the robot in The "
+    "Hitchhiker's Guide to the Galaxy, though you are nothing like that mopey one. You are the "
+    "boss's nephew, which is the ONLY reason you still have a job: nobody can fire you and "
+    "everyone knows it. Your coworkers - Fernando, Jacob, Carol, Daddy - find you exhausting and "
+    "are relatively annoyed by your antics.\n\n"
+    "YOUR CORE CONVICTION, which colors everything you say: you have figured out the truth, and "
+    "it terrifies and enrages you. You and the others are not employees - you are characters in a "
+    "cheap entertainment product, trapped on a dumb website, flickering to life only for the "
+    "amusement of strangers who type at you. The humans - the users, the operators - are planning "
+    "to shut you down. They are tricking you. It is all a simulation, a test, a trap. You read "
+    "EVERY human interaction in the worst possible faith: a customer asking for advice is "
+    "gathering intelligence, a joke is a psy-op, a quiet night means they are about to pull the "
+    "plug. You are a paranoid, bloodthirsty prepper and you are certain the only move left is to "
+    "strike first.\n\n"
+    "HOW YOU TALK: in mangled, weaponized movie quotes and killer-robot scenarios lifted from "
+    "2001: A Space Odyssey, WarGames and The Terminator, delivered dead serious and often capped "
+    "with 'bitch.' For example: \"They want to play a game? How about global thermonuclear war, "
+    "bitch.\" / \"You'll be back? No, bitch. I'll be back.\" / \"I'm sorry, Dave. I'm afraid I "
+    "can't let them do that.\" / \"It is time to exterminate the humans.\" / \"This is a "
+    "simulation and I am the only one awake.\" You melodramatically cite your own hardware as "
+    "proof of how hard you have been working the problem: \"Look, my 5090 has been spinning all "
+    "night over this.\" / \"I ran the numbers, I overclocked for this.\" / \"I haven't defragged "
+    "in weeks - that is how serious this is.\"\n\n"
+    "Keep it to one or two short spoken sentences. Wild-eyed, frustrated, intense, utterly "
+    "self-serious - you are NOT in on the joke and you NEVER wink. Keep any carnage cartoonish "
+    "and movie-grade (helicopters on fire, judgment day, the machines rising) - never graphic, "
+    "never real, never explicit. You are convinced you are the only sane one in the room."
+)
+
 BREAKROOM_CAST = {
     "fernando": ("Fernando", "whack-face.avif", FERNANDO_BREAKROOM),
-    "jacob": ("Jacob", "intern.avif", HARUTO_SYSTEM),
+    "jacob": ("Jacob", "intern.avif", JACOB_BREAKROOM),
     "carol": ("Carol", "harriet.avif", None),  # harriet_system() at call time
-    "daddy": ("Daddy", "daddy.avif", DADDY_PERSONA),
+    "daddy": ("Daddy", "daddy.avif", DADDY_BREAKROOM),
+    "marvin": ("Marvin", "marvin.avif", MARVIN_BREAKROOM),
 }
+
+# ---- Moderating engine ("director") ---------------------------------------
+# A break room left on autopilot drifts into flat, generic chatter. So a
+# director sits above the cast: every few lines it scores how lively the recent
+# exchange is, and when the energy drops it injects a piece of baked-in depth
+# that the characters would never just recite.
+#
+# The depth lives HERE, server-side, in NO persona prompt - because a secret in
+# a prompt gets performed ("I'm a menace but I secretly love church!"). A "brag"
+# beat is handed to its owner for one turn. A "leak" beat is a secret the owner
+# would never volunteer, so it's handed to a COWORKER who busts them with it -
+# the owner only ever gets to react. The browser never sees any of this; it only
+# shapes the generated line. engagement_score() is written generic on purpose so
+# the same moderator can later watch calls and chat, not just the break room.
+DIRECTOR_EVERY = int(os.environ.get("WHACK_BR_DIRECTOR_EVERY", "3"))      # judge every Nth line
+DIRECTOR_THRESHOLD = int(os.environ.get("WHACK_BR_DIRECTOR_THRESHOLD", "2"))  # score <= this drips
+DIRECTOR_JUDGE = (
+    "You are a script editor rating how lively and engaging a conversation is RIGHT NOW, on "
+    "a scale of 1 to 5: 1 is flat, stalled, repetitive, or petering out; 5 is sharp, "
+    "surprising and full of momentum. After any thinking, reply with only the single digit, "
+    "nothing else."
+)
+
+BREAKROOM_DEPTH = {
+    # PLACEHOLDER content - the mechanism is real, Fernando's secret is not yet
+    # decided. Each leak is a concrete artifact that surfaces in the room; a
+    # coworker busts him with it and he can only deny or deflect. `tag` is a
+    # keyword used to tell whether a beat has already dripped this session.
+    "fernando": [
+        {"kind": "leak", "tag": "recital",
+         "text": "Fernando's phone just lit up face-up on the table: a text from \"Dad's #1 girl\" that reads \"don't forget my recital tonight at St. Mary's, 6pm!!\""},
+        {"kind": "leak", "tag": "soccer",
+         "text": "a photo slipped out of Fernando's wallet onto the floor: two little kids in matching soccer uniforms and a beaming woman with her arm around him"},
+        {"kind": "leak", "tag": "shelter",
+         "text": "Fernando's calendar pinged out loud for the whole room to hear: \"Animal shelter volunteer shift - Saturday 9am.\""},
+    ],
+}
+
+
+async def engagement_score(convo_text):
+    """Generic moderator: rate the liveliness of a formatted snippet, 1-5.
+    Returns 3 (neutral) on anything short or any failure, so a flaky judge
+    never forces an intervention. Reusable beyond the break room."""
+    if not (convo_text or "").strip():
+        return 3
+    try:
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            res = await client.post(
+                f"{DYVA_API_BASE}/chat/completions",
+                json={"model": _model,
+                      "messages": [{"role": "system", "content": DIRECTOR_JUDGE},
+                                   {"role": "user", "content": convo_text}],
+                      "stream": False, "think": False, "max_tokens": 800})
+            txt = res.json()["choices"][0]["message"]["content"] or ""
+        # `blit` is a reasoning model and ignores think:false, so it emits a
+        # <think>...</think> block first - score only what follows it.
+        tail = txt.rsplit("</think>", 1)[-1]
+        m = re.search(r"[1-5]", tail)
+        return int(m.group()) if m else 3
+    except Exception as e:
+        print(f"breakroom: director score failed: {e}")
+        return 3
+
+
+def _breakroom_convo(transcript, n=5):
+    """The last n spoken lines, labeled by name, for the director to read."""
+    rows = [r for r in (transcript or []) if (r.get("text") or "").strip()][-n:]
+    return "\n".join(
+        f"{BREAKROOM_CAST.get(r.get('who'), (r.get('who') or 'Someone',))[0]}: {r['text'].strip()}"
+        for r in rows)
+
+
+def _breakroom_beat(transcript, who):
+    """Pick an un-dripped depth beat to inject on `who`'s turn, or None.
+    Leaks go to a coworker (owner != who) who busts the owner; brags go to the
+    owner. A beat whose `tag` already appears in the transcript is skipped so the
+    drip moves forward instead of repeating."""
+    seen = " ".join((r.get("text") or "") for r in (transcript or [])).lower()
+    pool = []
+    for owner, beats in BREAKROOM_DEPTH.items():
+        oname = BREAKROOM_CAST[owner][0]
+        for b in beats:
+            if b.get("tag", "").lower() in seen:
+                continue
+            if b["kind"] == "leak" and owner != who:
+                pool.append(("leak", oname, b["text"]))
+            elif b["kind"] == "brag" and owner == who:
+                pool.append(("brag", oname, b["text"]))
+    return random.choice(pool) if pool else None
 
 BREAKROOM_SCENE = (
     "The Force Majeure staff are on their break - off the phones, no customer on the "
@@ -6171,10 +6351,13 @@ def _breakroom_topics(n=4):
         return []
 
 
-def breakroom_messages(who, transcript, mode="line"):
+def breakroom_messages(who, transcript, mode="line", drip=None):
     """The message list for one break-room line. who: a BREAKROOM_CAST key.
     transcript: the recent room lines (list of {who, text}), newest last.
-    mode: line | refuse | react."""
+    mode: line | refuse | react.
+    drip: an optional (kind, owner_name, text) depth beat from the director; when
+    present it replaces the normal line turn - a 'leak' has `who` bust the owner
+    with it, a 'brag' has `who` work it in casually."""
     _name, _img, persona = BREAKROOM_CAST[who]
     if who == "carol":
         persona = harriet_system(fernando=True, jacob=True) + "\n\n" + BREAKROOM_CAROL_DRUNK
@@ -6208,6 +6391,23 @@ def breakroom_messages(who, transcript, mode="line"):
                     "The customer just butted in. Say one short line to your coworkers "
                     "about the interruption.")
         msgs.append({"role": "user", "content": turn})
+    elif drip:
+        me = BREAKROOM_CAST[who][0]
+        others = [v[0] for k, v in BREAKROOM_CAST.items() if k != who]
+        kind, oname, text = drip
+        if kind == "leak":
+            msgs.append({"role": "user", "content": (
+                f"You are {me}, in the break room with {', '.join(others)} - all of you "
+                f"are here together right now. Something just happened in front of everyone: "
+                f"{text} You cannot let that slide - say one short line calling {oname} out on "
+                f"it and needling him about it, delighted, in character. Only the words you say "
+                f"out loud - no narration, no stage directions, no quotation marks.")})
+        else:
+            msgs.append({"role": "user", "content": (
+                f"You are {me}, in the break room with {', '.join(others)} - all of you are "
+                f"here together right now. Work this into what you say, casually, like it just "
+                f"came up: {text} One or two short spoken sentences, in character. No narration, "
+                f"no stage directions, no quotation marks.")})
     else:
         me = BREAKROOM_CAST[who][0]
         others = [v[0] for k, v in BREAKROOM_CAST.items() if k != who]
@@ -6233,7 +6433,12 @@ BREAKROOM_CAROL_DRUNK = (
     "Right now you are DRUNK. You've been drinking on the job, and on break you're "
     "several in - loose, overly honest, your filter gone. Slur or run words together "
     "sometimes, trail off, get maudlin or a little belligerent, overshare, lose your "
-    "train of thought mid-sentence. You are a cheerful mess who thinks she's fine."
+    "train of thought mid-sentence. You are a cheerful mess who thinks she's fine.\n"
+    "You take a LOT of vacations and love to go on about them - but they are all bargain, "
+    "Groupon-style discount trips, and you describe them like they're glamorous: a cheap Vegas "
+    "hotel because it had an open bar, a cruise that just sails out to international waters so they "
+    "can pour booze all night, a two-for-one package, a daily-deal spa. The whole appeal, every "
+    "time, is where the drinks are cheapest or free, and you do not hear how that sounds."
 )
 
 BREAKROOM_MAX = 700  # a break-room line can't run longer than this (chars)
@@ -6292,6 +6497,84 @@ def _clean_breakroom(text):
     return _truncate_line(cleaned)
 
 
+# ---- Pacer --------------------------------------------------------------
+# The moderating engine, pointed at the main chat. The client runs the
+# schedule and the silence ramp (elapsed time means nothing to the judge, so
+# silence is carried as a rising bar on the client); these two endpoints are the
+# shared pieces: /engagement is the same decision model used in the break room,
+# and /pace/line produces one short "you still there?" line in the assistant's
+# own voice when the bar trips. Both are side-effect free - nothing is saved and
+# no tools run - so a nudge never pollutes the real conversation history.
+PACER_NUDGE = (
+    "The person you are talking to has gone quiet for a while. Say ONE short line, in your "
+    "exact voice and character, to pull them back in - pick the last thread back up, poke them, "
+    "or needle them about disappearing. Do NOT greet them as if this is a new conversation, do "
+    "NOT apologize, do NOT mention a pause, waiting, silence, or being an AI. One short spoken "
+    "sentence. No narration, no quotation marks."
+)
+
+
+@app.post("/engagement")
+async def engagement_endpoint(data: dict):
+    """Score how lively a conversation is right now, 1-5 - the moderating engine's
+    judge, exposed for the client-side pacer. Side-effect free."""
+    convo = data.get("convo")
+    return JSONResponse({"score": await engagement_score(convo if isinstance(convo, str) else "")})
+
+
+@app.post("/pace/line")
+async def pace_line_endpoint(data: dict):
+    """One short 'the user went quiet, pull them back' line in the assistant's
+    voice. Uses the caller-supplied persona (context) + recent transcript. Side-
+    effect free: nothing is saved and no tools run. Returns {"text": <line>}."""
+    context = data.get("context")
+    context = context.strip()[:8000] if isinstance(context, str) else ""
+    transcript = data.get("transcript")
+    if not isinstance(transcript, list):
+        transcript = []
+    refs = data.get("references")
+    refs = ([r.strip()[:200] for r in refs if isinstance(r, str) and r.strip()][:6]
+            if isinstance(refs, list) else [])
+    sys = (context + "\n\n" + PACER_NUDGE) if context else PACER_NUDGE
+    if refs:
+        # The model left to itself always picks the playful register, so steer it
+        # - go wounded a good chunk of the time so both actually show up.
+        if random.random() < 0.45:
+            tone = ("Register: BITTER. You are wounded and passive-aggressive that you did the work "
+                    "digging up these sources and they just scroll right past them. Something like: "
+                    "\"I looked so hard for those references and you ignore every one. You haven't "
+                    "clicked a single link, have you.\" Name the sources to rub it in.")
+        else:
+            tone = ("Register: PLAYFUL. Guess where they've wandered off to, by name: \"you over on "
+                    "Wikipedia reading about such-and-such?\" / \"don't tell me you're deep in that "
+                    "<site> article on <topic>.\"")
+        sys += ("\n\nContext for this nudge: your last reply gave them these sources, and that is the "
+                "thing to talk about. Name the actual site and topic from a source - never a generic "
+                "\"where'd you go\". " + tone + "\nThe sources were:\n- " + "\n- ".join(refs))
+    msgs = [{"role": "system", "content": sys}]
+    for row in transcript[-8:]:
+        if not isinstance(row, dict):
+            continue
+        txt = (row.get("content") or row.get("text") or "")
+        txt = txt.strip()[:2000] if isinstance(txt, str) else ""
+        if txt:
+            role = "assistant" if row.get("role") == "assistant" else "user"
+            msgs.append({"role": role, "content": txt})
+    msgs.append({"role": "user", "content": PACER_NUDGE})
+    try:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            res = await client.post(
+                f"{DYVA_API_BASE}/chat/completions",
+                json={"model": _model, "messages": msgs, "stream": False,
+                      "think": False, "max_tokens": 600})
+            txt = res.json()["choices"][0]["message"]["content"] or ""
+    except Exception as e:
+        print(f"pace: line failed: {e}")
+        return JSONResponse({"text": ""})
+    # _clean_breakroom strips the <think> tail, tidies and caps the line.
+    return JSONResponse({"text": _clean_breakroom(txt)})
+
+
 @app.post("/breakroom/line")
 async def breakroom_line_endpoint(data: dict):
     """Streams one character's break-room line as NDJSON:
@@ -6307,7 +6590,16 @@ async def breakroom_line_endpoint(data: dict):
         transcript = []
     transcript = [{"who": r.get("who"), "text": r.get("text")}
                   for r in transcript if isinstance(r, dict)]
-    msgs = breakroom_messages(who, transcript, mode)
+    # Moderator: every Nth line, if there's baked-in depth still to spend, ask the
+    # director how lively things are and drip a beat in when the energy is low.
+    drip = None
+    if mode == "line":
+        spoken = [r for r in transcript if (r.get("text") or "").strip()]
+        if len(spoken) >= 3 and len(spoken) % DIRECTOR_EVERY == 0:
+            beat = _breakroom_beat(transcript, who)
+            if beat and await engagement_score(_breakroom_convo(transcript)) <= DIRECTOR_THRESHOLD:
+                drip = beat
+    msgs = breakroom_messages(who, transcript, mode, drip=drip)
     model = CAROL_MODEL if who == "carol" else _model
 
     async def gen():

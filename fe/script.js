@@ -134,6 +134,7 @@ const COMMANDS = [
   { cmd: "/img", desc: "make an image — then describe it" },
   { cmd: "/edit", desc: "edit the last reply — <find> => <replace>" },
   { cmd: "/call", desc: "call WhackGPT — optionally say what about" },
+  { cmd: "/spy", desc: "lean in on the staff break room" },
   { cmd: "/update", desc: "Rename this chat" },
   { cmd: "/delete", desc: "Delete this chat" },
   { cmd: "/admin", desc: "post an admin message — turns the AI off for this chat" },
@@ -903,6 +904,17 @@ function clearMessages() {
   return;
 }
 
+// A user message's send time for its footer - always the full date AND clock
+// ("Jan 1, 3:45 PM"), on every line, today's included. ts is epoch seconds
+// (older messages have none - then there's nothing to show).
+function fmtMsgTime(ts) {
+  if (!ts) return "";
+  const d = new Date(ts * 1000);
+  if (isNaN(d.getTime())) return "";
+  const time = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  return d.toLocaleDateString([], { month: "short", day: "numeric" }) + ", " + time;
+}
+
 function renderMessages(messages, doClear) {
   if (doClear) {
     messagesContainer.innerHTML = "";
@@ -1109,6 +1121,15 @@ function renderMessages(messages, doClear) {
       // The hover controls go LEFT of the persistent tags (location, +N), so the
       // persistent bits stay anchored at the right edge and don't shift on hover.
       footer.appendChild(btnGroup);
+      const when = fmtMsgTime(msg.ts);
+      if (when) {
+        const t = document.createElement('span');
+        t.className = 'user-time';
+        t.innerHTML = '<i class="far fa-clock"></i> ' + when;
+        const full = new Date(msg.ts * 1000);
+        if (!isNaN(full.getTime())) t.title = full.toLocaleString();
+        footer.appendChild(t);
+      }
       if (_geo && _geo.label) {
         const loc = document.createElement('span');
         loc.className = 'user-loc';
@@ -1285,6 +1306,7 @@ function topicItemEl(id, title, ts) {
 }
 
 const _buckets = [
+  { label: "Last 2 days", days: 2 },
   { label: "Last 7 days", days: 7 },
   { label: "Last 30 days", days: 30 },
   { label: "Older", days: null },
@@ -1293,8 +1315,9 @@ const _buckets = [
 function bucketIndex(ts, nowSec) {
   if (!ts) return _buckets.length - 1;
   const ageDays = (nowSec - ts) / 86400;
-  if (ageDays <= 7) return 0;
-  if (ageDays <= 30) return 1;
+  if (ageDays <= 2) return 0;
+  if (ageDays <= 7) return 1;
+  if (ageDays <= 30) return 2;
   return _buckets.length - 1;
 }
 
@@ -2042,6 +2065,21 @@ function callRing(out, topic, greeting) {
     // can start generating now, while it rings - banked on the server
     fetch('/fernando/bank', { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ uid: _uid, topic: _call.topic }) }).catch(() => {});
+    // Jacob's OPENER (the first voice heard on pickup) is generated now too,
+    // during the ring, and its TTS pre-warmed - so answering plays it at once
+    // instead of several seconds of dead air while it's fetched fresh. The
+    // request is READ-ONLY (prewarm): nothing is saved and his bank is left
+    // alone; the real pickup turn reuses this text (say=) to do the writes.
+    const call = _call;
+    const jm = jacobMem();
+    postJSON('/haruto', { uid: _uid, text: '', mode: 'open', prewarm: true,
+      talks: jm.talks || 0, notes: jm.notes || '' })
+      .then((v) => {
+        if (_call !== call || !v || !v.text) return;
+        call.internOpenText = v.text;
+        call.internAudioPre = { text: v.text, audio: prefetchSpeech(v.text, 'haruto') };
+      })
+      .catch((e) => console.log('[haruto] ring prewarm failed', e));
   }
   // Carol is either on the call from the start or not at all - she never
   // pops in because something got dangerous
@@ -2381,6 +2419,9 @@ function harutoTurn(text, pre) {
     huddle_text: open && call.huddle ? (call.huddleLine || '') : '',
     final: final ? (call.huddle ? 'back' : 'joined') : '',
     leak: call.huddle && call.huddleBeat === 'leak', // narrate the overheard huddle
+    // his plain opener was pre-warmed while it rang - reuse that exact line so
+    // its pre-warmed audio matches (the server still does the real writes)
+    say: (open && !call.huddle && call.internOpenText) || '',
     talks: call.jmTalks || 0, notes: call.jmNotes || '', // his cross-call memory
   }))
     .then((v) => done(v.text || '', v.share || ''))
@@ -2684,6 +2725,23 @@ function harutoSpeak(text, then) {
     fired = true;
     then();
   };
+  // His opener was pre-warmed while the phone rang: play the ready audio the
+  // instant it's his turn, instead of fetching the TTS now (dead air on pickup).
+  const pre = call.internAudioPre;
+  if (pre && pre.text === text) {
+    call.internAudioPre = null;
+    Promise.resolve(pre.audio).then((audio) => {
+      if (_call !== call || call.phase !== 'haruto') { if (audio) { try { audio.pause(); } catch (e) {} } return; }
+      if (!audio) { harutoSpeakLive(text, call, after); return; }
+      holdStop();
+      playPrepared(audio, after);
+    }).catch(() => { if (_call === call && call.phase === 'haruto') harutoSpeakLive(text, call, after); });
+    return;
+  }
+  harutoSpeakLive(text, call, after);
+}
+
+function harutoSpeakLive(text, call, after) {
   speakServer(text, after, 'haruto')
     .catch((e) => { if (e && e.hungUp) throw e; return speakBrowser(text, after); })
     .then(() => { if (_call === call && call.phase === 'haruto') holdStop(); })
@@ -3688,9 +3746,17 @@ function localNow() {
 async function sendMessage(regenText, isRegen, isEdit, originalText, opts) {
   const speaker = opts && opts.speaker;
   const text = regenText !== undefined ? regenText : messageInput.value.trim();
+  // /spy -> lean in on the staff break room. Pure client-side; never hits /chat.
+  if (text.split(/\s+/)[0] === "/spy") {
+    if (regenText === undefined && !isEdit) { messageInput.value = ""; messageInput.style.height = "auto"; }
+    hideCommandPopup();
+    if (typeof openBreakRoom === "function") openBreakRoom();
+    return;
+  }
   const isDeleteCmd = text.split(/\s+/)[0] === "/delete";
   _streamActive = true;
   _streamErrored = false;
+  pacerReset(); // the user is engaging - the silence clock starts over
 
   if (regenText === undefined && !isEdit) {
     messageInput.value = "";
@@ -3722,7 +3788,7 @@ async function sendMessage(regenText, isRegen, isEdit, originalText, opts) {
   // tells set_context() to drop that echo so it isn't rendered twice.
   if (!isRegen && !isEdit && !(opts && opts.silent) && (text || imagesToRender.length) && (text ? text[0] !== "/" : true)) {
     if (text) _pendingUserText.push(text); // so the server echo is dropped
-    renderMessages([{ role: "user", content: text || "", images: imagesToRender, speaker }]);
+    renderMessages([{ role: "user", content: text || "", images: imagesToRender, speaker, ts: Math.floor(Date.now() / 1000) }]);
   }
 
   // A new turn is starting: every bottom bar collapses (the incoming reply
@@ -3968,6 +4034,7 @@ async function sendMessage(regenText, isRegen, isEdit, originalText, opts) {
     _lastStreamedContent = partialContent;
     _lastStreamEndTime = Date.now();
     _streamActive = false;
+    pacerReset(); // a reply just landed - restart the silence clock from here
     callReply(partialContent); // no-op unless a call is waiting on this reply
     if (!hasThinking) {
       thinkingEl.remove();
@@ -5476,5 +5543,99 @@ function showCodeChip(container, language, code) {
   chip.addEventListener('click', () => openCodePanel(language, code));
   container.appendChild(chip);
 }
+
+// ---- Pacer: the moderating engine, pointed at this chat ------------------
+// On a timer it scores how lively the conversation is (the same /engagement
+// judge the break room uses). Elapsed time means nothing to the judge, so
+// silence is carried here as a RISING bar: the longer you stay quiet, the
+// higher the score the conversation has to clear, until it trips and a
+// character pokes you to come back. Scoring and the nudge line are server-side
+// (/engagement, /pace/line); the schedule and the ramp live here. One nudge per
+// silence; any activity resets it. The nudge is rendered locally and is never
+// saved or broadcast - in a shared chat only this viewer sees it.
+let _paceSilence = 0;        // idle ticks since the last activity
+let _paceNudged = false;     // already poked them this silence?
+let _paceBusy = false;       // a score/nudge request is in flight
+let _paceLastInput = "";     // to notice typing between ticks
+const PACE_TICK_MS = 7000;   // how often the engine looks
+const PACE_MIN_SILENCE = 3;  // quiet ticks before it even considers a nudge (~21s)
+const PACE_BASE = 2;         // baseline "is this dead?" bar (score <= bar trips)
+const PACE_STEP = 2;         // every N extra silent ticks, raise the bar by 1
+const PACE_MAX_MSGS = 8;
+
+function pacerReset() { _paceSilence = 0; _paceNudged = false; }
+
+function _paceTranscript() {
+  const out = [];
+  messagesContainer
+    .querySelectorAll(".message-user .message-content, .message-assistant .message-content")
+    .forEach(function (n) {
+      const el = n.closest(".message");
+      const role = el && el.classList.contains("message-assistant") ? "assistant" : "user";
+      const content = (n.textContent || "").trim();
+      if (content) out.push({ role: role, content: content });
+    });
+  return out.slice(-PACE_MAX_MSGS);
+}
+
+function _paceHasConversation() {
+  return !!messagesContainer.querySelector(".message-assistant .message-content");
+}
+
+// The references on the most recent reply - the user may well be reading these,
+// so the nudge gets to know they exist instead of guessing at the silence.
+function _paceRefs() {
+  const assistants = messagesContainer.querySelectorAll(".message-assistant");
+  const last = assistants[assistants.length - 1];
+  if (!last) return [];
+  return Array.from(last.querySelectorAll(".references-block .references-item"))
+    .map(function (li) { return (li.textContent || "").trim(); })
+    .filter(Boolean)
+    .slice(0, 6);
+}
+
+function _paceNudge(transcript) {
+  _paceNudged = true;
+  _paceBusy = true;
+  fetch("pace/line", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ context: systemprompt, transcript: transcript, references: _paceRefs() }),
+  }).then(function (r) { return r.json(); }).then(function (d) {
+    _paceBusy = false;
+    if (d && d.text && !_streamActive) renderMessages([{ role: "assistant", content: d.text }]);
+  }).catch(function () { _paceBusy = false; });
+}
+
+function _paceTick() {
+  const typing = messageInput && messageInput.value.trim();
+  if (typing && typing !== _paceLastInput) { _paceLastInput = typing; pacerReset(); return; }
+  _paceLastInput = typing || "";
+  // never pace mid-reply, mid-typing, on a hidden tab, or before there's
+  // anything to come back to
+  if (_streamActive || _paceBusy || typing || document.hidden || !_paceHasConversation()) return;
+  _paceSilence++;
+  if (_paceSilence < PACE_MIN_SILENCE || _paceNudged) return;
+  const transcript = _paceTranscript();
+  if (!transcript.length) return;
+  const convo = transcript
+    .map(function (m) { return (m.role === "assistant" ? "Assistant: " : "User: ") + m.content; })
+    .join("\n");
+  _paceBusy = true;
+  fetch("engagement", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ convo: convo }),
+  }).then(function (r) { return r.json(); }).then(function (d) {
+    _paceBusy = false;
+    if (_streamActive || _paceNudged) return;
+    // the silence ramp: the longer the quiet, the higher the bar it must clear
+    const bar = Math.min(5, PACE_BASE + Math.floor((_paceSilence - PACE_MIN_SILENCE) / PACE_STEP));
+    const score = d && typeof d.score === "number" ? d.score : 3;
+    if (score <= bar) _paceNudge(transcript);
+  }).catch(function () { _paceBusy = false; });
+}
+
+setInterval(_paceTick, PACE_TICK_MS);
 
 init();

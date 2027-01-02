@@ -19,12 +19,14 @@
     jacob: { name: "Jacob", img: "intern.avif" },
     carol: { name: "Carol", img: "harriet.avif" },
     daddy: { name: "Daddy", img: "daddy.avif" },
+    marvin: { name: "Marvin", img: "marvin.avif" }, // doomsday android
   };
   const ALIASES = {
     fernando: ["fernando"],
     jacob: ["jacob"],
     carol: ["carol", "harriet"],
     daddy: ["daddy"],
+    marvin: ["marvin"],
   };
 
   let panel = null;
@@ -69,7 +71,8 @@
   let genBusy = false;     // a silent generation round is in flight
   let revealing = false;   // a reveal+play cycle is running
   let curAudio = null;     // the audio element currently playing
-  const BR_VOICE = { fernando: "whackgpt", carol: "harriet", jacob: "haruto", daddy: "daddy" };
+  let typeTimer = null;    // the listen-in typewriter reveal interval
+  const BR_VOICE = { fernando: "whackgpt", carol: "harriet", jacob: "haruto", daddy: "daddy", marvin: "marvin" };
 
   // Candidates for the next line (same rule as the visible roll): follow a
   // named person, else anyone but the last speaker.
@@ -129,7 +132,7 @@
   // track, then plays through in order, wrapping; a track that ends rolls into
   // the next. One reused <audio>, so the first tap's autoplay unlock keeps
   // applying. Volume changes fade so the duck/rise isn't jarring.
-  const BR_TRACKS = 37, BR_VOLUME = 0.3, BR_DUCK = 0.07, BR_FADE_MS = 450;
+  const BR_TRACKS = 57, BR_VOLUME = 0.3, BR_DUCK = 0.07, BR_FADE_MS = 450;
   let brAudio = null, brOn = false, brLast = 0, brFade = null;
 
   function brTrackNext() {
@@ -200,9 +203,10 @@
       brDuck(); // a voice is about to play - duck the bed way down, keep it rolling
       // belt-and-suspenders: nothing else may be sounding when this one starts
       if (curAudio) { try { curAudio.pause(); } catch (e) {} curAudio = null; }
-      showBufferedLine(item.who, item.text);
+      const windowMs = Math.min(6000, Math.max(1600, item.text.length * 45));
+      showBufferedLine(item.who, item.text, windowMs);
       await new Promise(function (resolve) {
-        if (!audio) { setTimeout(resolve, Math.min(6000, Math.max(1600, item.text.length * 45))); return; }
+        if (!audio) { setTimeout(resolve, windowMs); return; }
         curAudio = playPrepared(audio, function () { curAudio = null; resolve(); });
       });
     }
@@ -212,10 +216,10 @@
 
   // Render one buffered line to the body (its transcript entry already exists
   // from the silent generation), then maybe let a coworker react to it.
-  function showBufferedLine(who, text) {
+  function showBufferedLine(who, text, ms) {
     const el = rowEl(who);
-    el.textContent = text;
     body().scrollTop = body().scrollHeight;
+    typeInto(el, text, ms); // animate the line in (UX) + render markdown at the end
     maybePeerReact(who);
   }
 
@@ -247,6 +251,7 @@
     pending = [];
     revealing = false;
     genBusy = false;
+    clearInterval(typeTimer); typeTimer = null; // kill any in-flight typewriter
     if (curAudio) { try { curAudio.pause(); } catch (e) {} curAudio = null; }
     brHoldOff(); // stop the bed
   }
@@ -299,6 +304,43 @@
     });
   }
 
+  // Render a spoken line's markdown inline (bold/italic/links) - no block
+  // wrapping, since a break-room line is one or two sentences, not a document.
+  function mdInline(t) {
+    t = String(t || "");
+    try {
+      if (window.marked && marked.parseInline) return marked.parseInline(t);
+      if (window.marked && marked.parse) return marked.parse(t);
+    } catch (e) {}
+    return esc(t);
+  }
+
+  // Typewriter reveal for a buffered listen-in line. The full line is already
+  // known; this is purely UX so it streams in like the live chatter does. It
+  // types plain text, then swaps in rendered markdown once the line lands. `ms`
+  // is the rough spoken window so the type-out finishes a touch before the voice.
+  function typeInto(el, text, ms) {
+    clearInterval(typeTimer); typeTimer = null;
+    text = String(text || "");
+    const total = text.length;
+    el.textContent = "";
+    if (!total) return;
+    const dur = ms && ms > 0 ? Math.max(700, ms * 0.85) : Math.min(5000, total * 34);
+    const tick = 30;
+    const step = Math.max(1, Math.ceil(total / (dur / tick)));
+    let i = 0;
+    typeTimer = setInterval(function () {
+      i += step;
+      if (i >= total) {
+        el.innerHTML = mdInline(text);
+        clearInterval(typeTimer); typeTimer = null;
+      } else {
+        el.textContent = text.slice(0, i);
+      }
+      body().scrollTop = body().scrollHeight;
+    }, tick);
+  }
+
   // The same markup the main chat uses for these speakers (see renderMessages
   // in script.js + the .message-harriet/.message-haruto/.message-daddy rules
   // in hangout.css), so a break-room line looks exactly like it would on a call.
@@ -307,6 +349,7 @@
     carol: { cls: "message message-harriet message-harriet", name: "Carol · HR, Force Majeure", img: "harriet.avif" },
     jacob: { cls: "message message-harriet message-haruto", name: "Jacob · he/him, Force Majeure", img: "intern.avif" },
     daddy: { cls: "message message-harriet message-daddy", name: "Daddy", img: "daddy.avif" },
+    marvin: { cls: "message message-harriet message-marvin", name: "Marvin · the boss's nephew", img: "marvin.avif" },
   };
 
   function rowEl(who) {
@@ -452,7 +495,7 @@
               if (!silent) textEls[who] = rowEl(who);
               lines.push({ who: who, text: "" });
             }
-            if (!silent) textEls[who].textContent = text; // the cleaned final line
+            if (!silent) textEls[who].innerHTML = mdInline(text); // cleaned final line, markdown rendered
             if (lines.length && lines[lines.length - 1].who === who) {
               lines[lines.length - 1].text = text;
             }

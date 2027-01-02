@@ -651,6 +651,24 @@ table {
   opacity: 0.8;
 }
 
+/* The send time of a user message, next to the location: same muted, always-on
+   treatment. */
+.user-time {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  color: var(--text-secondary);
+  opacity: 0.65;
+  font-size: 0.7rem;
+  white-space: nowrap;
+  cursor: default;
+  user-select: none;
+}
+.user-time .fa-clock {
+  font-size: 0.65rem;
+  opacity: 0.8;
+}
+
 /* Per-message token tallies. On a user message, "+N training tokens" (your words
    being harvested); on a reply, "~N tokens" (what WhackGPT emitted). */
 .msg-tokens {
@@ -2632,6 +2650,16 @@ textarea {
   object-fit: cover;
   display: block;
   transition: transform 0.2s, opacity 0.2s;
+}
+/* A soft shadow banded along the TOP inner edge of every tile, so each image
+   reads as "stacked" on top of the one beneath it in its column. */
+.wall-tile::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: inherit;
+  box-shadow: inset 0 7px 7px -5px rgba(0, 0, 0, 0.45);
 }
 .wall-tile:hover img { transform: scale(1.06); }
 .wall-tile:hover { outline: 2px solid var(--primary); }

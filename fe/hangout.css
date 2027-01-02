@@ -478,3 +478,7 @@
 /* Fernando the boss - same shape, in the house blue */
 .message-fernando { background: rgba(138, 180, 248, 0.12); border-left-color: #8ab4f8; }
 .message-fernando .harriet-name { color: #8ab4f8; }
+
+/* Marvin the doomsday android - menacing red */
+.message-marvin { background: rgba(242, 84, 75, 0.12); border-left-color: #f2544b; }
+.message-marvin .harriet-name { color: #f2544b; }
