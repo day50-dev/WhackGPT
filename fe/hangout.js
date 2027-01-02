@@ -176,6 +176,10 @@ var Hangout = (function () {
           '<img class="ho-face" src="daddy.avif" alt="Daddy">' +
           '<div class="ho-name">Daddy <i class="fas fa-microphone ho-mic"></i></div>' +
         '</div>' +
+        '<div class="ho-tile ho-marvin">' +
+          '<img class="ho-face" src="marvin.avif" alt="Marvin">' +
+          '<div class="ho-name">Marvin <i class="fas fa-microphone ho-mic"></i></div>' +
+        '</div>' +
         '<div class="ho-tile ho-fern">' +
           '<img class="ho-face" src="whack-face.avif" alt="Fernando">' +
           '<div class="ho-name">Fernando <i class="fas fa-microphone-slash ho-mic"></i></div>' +
@@ -216,7 +220,7 @@ var Hangout = (function () {
       tick();
       timer = setInterval(tick, 1000);
       setPresenting(false);
-      root.classList.remove("harriet-here", "harriet-speaking", "haruto-quiet", "huddle", "daddy-here", "daddy-speaking");
+      root.classList.remove("harriet-here", "harriet-speaking", "haruto-quiet", "huddle", "daddy-here", "daddy-speaking", "marvin-here", "marvin-speaking");
       root.querySelector(".ho-cap-ai").textContent = "";
       root.querySelector(".ho-cap-me").textContent = "";
     } else {
@@ -245,6 +249,7 @@ var Hangout = (function () {
     harriet: "",
     haruto: "",
     daddy: "",
+    marvin: "",
   };
 
   return {
@@ -269,6 +274,8 @@ var Hangout = (function () {
       root.classList.toggle("harriet-speaking", p === "harriet");
       root.classList.toggle("daddy-here", !!call.daddyHere); // pops in, then he's gone
       root.classList.toggle("daddy-speaking", p === "daddy");
+      root.classList.toggle("marvin-here", !!call.marvinHere); // crashes in, then booted
+      root.classList.toggle("marvin-speaking", p === "marvin");
       root.classList.toggle("me-speaking", p === "listening" && !!call.heard);
       root.classList.toggle("my-turn", p === "listening" && !call.heard);
       root.classList.toggle("me-muted", p === "muted");

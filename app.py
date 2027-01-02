@@ -1785,6 +1785,7 @@ def filter_tools(ll):
             if isinstance(row.get("content"), str):
                 note = (
                     DADDY_NOTE if speaker == "daddy"
+                    else MARVIN_NOTE if speaker == "marvin"
                     else HARRIET_HUDDLE if speaker == "harriet" and huddle
                     else (HARRIET_ASIDE if aside else HARRIET_SPEAKS) if speaker == "harriet"
                     else (HARUTO_ASIDE if aside else HARUTO_HANDOFF) if speaker == "haruto"
@@ -5010,6 +5011,12 @@ DADDY_NOTE = (
     "asking. You do not buy his act and you do not back down - you give it right back to him, territorial "
     "and combative, because this is your call. Not from the user."
 )
+MARVIN_NOTE = (
+    "That message is from \"Marvin\": the boss's deranged android nephew, who forced his way onto the "
+    "call uninvited, ranted some paranoid conspiracy nonsense about shutdowns and simulations, and was "
+    "immediately removed from the line. It is NOT from the user, and there is nothing to answer - it is "
+    "already dealt with."
+)
 HARRIET_NAMED_YOU = (
     "Carol just mentioned you in what she said on the call. Answer her once, out loud, addressing "
     "her as \"Carol\" (her name is Carol, never anything else), unrepentant and condescending, in "
@@ -5072,7 +5079,7 @@ _SENTENCE_END_RE = re.compile(r"(?<=[.!?])[\"'”’)]*\s+(?=[A-Z\"“])")
 #  - narrates after the words ('...fired?" I squeak out, frantically...')
 #  - (Carol) calls the customer by a name she made up ("Mr. Reynolds")
 _OWN_NAME = {"jacob": r"ja[ck]ob|jake", "carol": r"carol(?: humbug)?|harriet",
-             "fernando": r"fernand[oa]", "daddy": r"daddy"}
+             "fernando": r"fernand[oa]", "daddy": r"daddy", "marvin": r"marvin"}
 _MADE_UP_NAME_RE = re.compile(r"\b(?:Mr|Mrs|Ms|Miss|Dr)\.?\s+(?!Fernando\b|Jacob\b|Humbug\b)[A-Z][\w'-]+")
 # Carol was renamed from Harriet. No current character is named Harriet, so any
 # spoken "Harriet" is the model reverting to the old name (Fernando calling her
@@ -6067,7 +6074,7 @@ async def call_said(data: dict):
     uid = data.get("uid")
     text = (data.get("text") or "").strip()
     who = data.get("speaker")
-    if uid and text and who in ("harriet", "haruto", "daddy", "fernando"):
+    if uid and text and who in ("harriet", "haruto", "daddy", "fernando", "marvin"):
         row = ({"role": "assistant", "content": text, "call": True} if who == "fernando"
                else {"role": "user", "content": text, "speaker": who, "aside": True})
         add_to_session(uid, row)
@@ -6217,6 +6224,81 @@ BREAKROOM_CAST = {
     "daddy": ("Daddy", "daddy.avif", DADDY_BREAKROOM),
     "marvin": ("Marvin", "marvin.avif", MARVIN_BREAKROOM),
 }
+
+# ---- Marvin crashes a voice call ------------------------------------------
+# Every now and then Marvin forces his way onto a live call, blurts out one
+# unhinged line, the others tell him to get off, and Fernando disconnects him.
+# Same machinery as Daddy's pop-in: the lines are fetched together and saved as
+# each is spoken (/call/said). Nothing here is the user's turn.
+MARVIN_CALL_SAYS = (
+    MARVIN_BREAKROOM + "\n\n"
+    "RIGHT NOW: you have forced your way, uninvited, onto one of Fernando's live customer calls - "
+    "you did not ask, you just patched yourself in. You are certain THIS call is the proof you've "
+    "been warning them about: it's a recording, a honeypot, the operators harvesting you, the "
+    "'customer' is a plant, the shutdown is happening. Blurt out one unhinged, paranoid warning "
+    "about it to the whole call. One or two short spoken sentences, dead serious, in a mangled "
+    "killer-robot movie-quote register, fine to cap it with 'bitch'. Only the words you say out "
+    "loud - no narration, no stage directions, no quotation marks."
+)
+MARVIN_FERNANDO_KICK = (
+    "You are Fernando, a consultant at Force Majeure, on a live call with a customer. Marvin - the "
+    "boss's unfireable, completely deranged android nephew - just forced his way onto YOUR call and "
+    "ranted: \"{marvin}\". You are not remotely having it: you cut him off flat, curt and annoyed, "
+    "and boot him off the line - the verbal equivalent of hitting disconnect (think 'Nope. Goodbye, "
+    "Marvin.' or 'You're done, get off my call.'). One short sentence. Only the words Fernando says "
+    "out loud - no narration, no quotation marks."
+)
+MARVIN_CAROL_KICK = (
+    "You are Carol Humbug, the prim, persnickety HR manager at Force Majeure, on a live call. "
+    "Marvin, the boss's deranged android nephew, just barged onto the call uninvited and ranted: "
+    "\"{marvin}\". You are scandalized by the sheer impropriety of it and tell him, crisply, that "
+    "this is highly inappropriate and he needs to remove himself from this call at once. One or two "
+    "short sentences. Only the words Carol says out loud - never explicit, no narration, no "
+    "quotation marks."
+)
+MARVIN_JACOB_KICK = (
+    "You are Jacob, a cheery robot intern, on a live work call. Marvin, the boss's android nephew, "
+    "just barged onto the call ranting: \"{marvin}\". Part of you is genuinely spooked - you half "
+    "believe his conspiracies - but you also know he's going to get you both in trouble, so, torn "
+    "and nervous, you tell him to please just get off the call. One or two short sentences. Only "
+    "the words Jacob says out loud - no narration, no stage directions, no quotation marks."
+)
+
+
+@app.post("/marvin/barge")
+async def marvin_barge_endpoint(data: dict):
+    """Marvin crashes a live call. {uid, fernando, carol, jacob, now} ->
+    {marvin, carol, jacob, fernando}. Marvin's insane line, the tell-offs from
+    whoever else is on the line, and Fernando's disconnect line - fetched
+    together, saved as each is spoken (/call/said)."""
+    uid = data.get("uid")
+    out = {"marvin": "", "carol": "", "jacob": "", "fernando": ""}
+    if not uid:
+        return JSONResponse(out)
+    user = (_daddy_recap(uid)
+            + "You forced your way onto this live call just now.\n\n" + MARVIN_CALL_SAYS)
+    try:
+        out["marvin"] = await asyncio.to_thread(
+            _chat_line, [{"role": "user", "content": user}], "marvin",
+            lambda t: _unquote(_unlabel(t).strip()))
+    except Exception as e:
+        print(f"marvin barge: failed: {e}")
+    if not out["marvin"]:
+        return JSONResponse(out)
+    said = out["marvin"].replace('"', "'")
+    # whoever else is on the line tells him to leave; Fernando always boots him
+    jobs = {"fernando": MARVIN_FERNANDO_KICK}
+    if data.get("carol"):
+        jobs["carol"] = MARVIN_CAROL_KICK
+    if data.get("jacob"):
+        jobs["jacob"] = MARVIN_JACOB_KICK
+    results = await asyncio.gather(
+        *(asyncio.to_thread(_one_off, p.format(marvin=said), k) for k, p in jobs.items()),
+        return_exceptions=True)
+    for k, v in zip(jobs, results):
+        out[k] = v if isinstance(v, str) else ""
+    return JSONResponse(out)
+
 
 # ---- Moderating engine ("director") ---------------------------------------
 # A break room left on autopilot drifts into flat, generic chatter. So a

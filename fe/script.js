@@ -1607,7 +1607,7 @@ function callSet(phase) {
   // ...and while Carol's / Jacob's voice is being made (stopped when it starts)
   // music plays while you wait - and keeps playing when YOU mute yourself
   // (mic closed, you're not talking); only your open-mic 'listening' turn is silent
-  if (phase === 'thinking' || phase === 'tts' || phase === 'harriet' || phase === 'haruto' || phase === 'daddy' || phase === 'muted') holdStart(); else holdStop();
+  if (phase === 'thinking' || phase === 'tts' || phase === 'harriet' || phase === 'haruto' || phase === 'daddy' || phase === 'marvin' || phase === 'muted') holdStart(); else holdStop();
   if (phase === 'listening') callListen(); else callStopListening();
   callRender();
 }
@@ -1870,6 +1870,7 @@ var COLLEAGUES = {
   harriet: { img: "harriet.avif", name: "Carol · HR, Force Majeure" }, // (internally still "harriet")
   haruto: { img: "intern.avif", name: "Jacob · he/him, Force Majeure" },
   daddy: { img: "daddy.avif", name: "Daddy" },
+  marvin: { img: "marvin.avif", name: "Marvin · the boss's nephew" },
 };
 var HARRIET_VOICES = /female|samantha|zira|aria|jenny|ava|allison|susan|victoria|karen|joanna|salli|kimberly|google us english|en-us-x-(sfg|tpc|iob)/i;
 function _harrietVoice(voices) {
@@ -2018,7 +2019,7 @@ function callReply(text, ready) {
     if (!_call || !handle || _call.audio !== handle) return;
     if (ramble) carolCutsOff(_call);
     else if (jacob && _call === call) harutoSummoned(text, 'fernando', false, jacob);
-    else callSet('listening');
+    else maybeMarvinBarge(call, () => callSet('listening'));
   };
   // A pre-warmed line (his opening on a call he placed) is already generated -
   // play it straight away instead of fetching the TTS again.
@@ -2697,6 +2698,76 @@ function daddyTurn(call, text) {
       daddySpeak(call, v.daddy, yours);
     })
     .catch((e) => { console.log('[daddy] turn failed', e); yours(); });
+}
+
+// ---- Marvin crashes the call ---------------------------------------------
+// Every now and then, after Fernando answers, the boss's deranged android
+// nephew forces his way onto the line, blurts one insane conspiracy line, the
+// others tell him to leave, and Fernando just disconnects him. Once per call;
+// never while Jacob still holds the line or Daddy has taken it over.
+var MARVIN_ODDS = 0.12;
+function maybeMarvinBarge(call, next) {
+  if (_call !== call || call.marvined || call.intern || call.daddyHere ||
+      !fernandoOn(call) || Math.random() >= MARVIN_ODDS) {
+    next();
+    return;
+  }
+  call.marvined = true; // at most once a call
+  marvinBarge(call, next);
+}
+
+function marvinBarge(call, then) {
+  if (_call !== call) { then(); return; }
+  call.heard = '';
+  callSet('thinking');
+  postJSON('/marvin/barge', { uid: _uid, fernando: true, carol: carolOn(call), jacob: jacobOn(call), now: localNow() })
+    .then((v) => {
+      if (_call !== call || call.phase !== 'thinking') return;
+      if (!v || !v.marvin) { then(); return; }
+      // Fernando's line is the one that boots him; when it ends, he's gone.
+      const boot = () => {
+        if (_call !== call) return;
+        if (v.fernando) { lineSaid('fernando', v.fernando); fernandoSays(call, v.fernando, () => marvinGone(call, then)); }
+        else marvinGone(call, then);
+      };
+      // whoever else is on tells him off first: Carol, then Jacob, then Fernando boots him
+      const jacob = () => {
+        if (_call !== call) return;
+        if (v.jacob) { lineSaid('haruto', v.jacob); harutoSpeak(v.jacob, boot); } else boot();
+      };
+      const carol = () => {
+        if (_call !== call) return;
+        if (v.carol) { lineSaid('harriet', v.carol); harrietSpeak(v.carol, jacob); } else jacob();
+      };
+      call.marvinHere = true;
+      Hangout._toast('Marvin forced his way onto the call');
+      lineSaid('marvin', v.marvin);
+      marvinSpeak(call, v.marvin, carol);
+    })
+    .catch((e) => { console.log('[marvin] barge failed', e); if (_call === call) then(); });
+}
+
+function marvinGone(call, then) {
+  if (_call !== call) { then(); return; }
+  call.marvinHere = false;
+  Hangout._toast('Fernando disconnected Marvin');
+  callRender();
+  setTimeout(() => { if (_call === call) then(); }, 600);
+}
+
+function marvinSpeak(call, text, then) {
+  call.marvinSaying = text;
+  callSet('marvin');
+  let fired = false;
+  const after = () => {
+    if (fired || _call !== call || call.phase !== 'marvin') return;
+    fired = true;
+    then();
+  };
+  speakServer(text, after, 'marvin')
+    .catch((e) => { if (e && e.hungUp) throw e; return speakBrowser(text, after, { pitch: 0.7, rate: 1.0 }); })
+    .then(() => { if (_call === call && call.phase === 'marvin') holdStop(); })
+    .catch((e) => { console.log('[marvin] voice failed', e); after(); });
 }
 
 // Fernando speaks a scripted line (no turn of his own, never reviewed)
